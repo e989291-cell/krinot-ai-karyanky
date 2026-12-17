@@ -1,0 +1,6 @@
+{
+  "name": "קול סטודיו — אולפן קריינות ומוזיקה",
+  "description": "אולפן קריינות AI בעברית עם מעל 25,000 קולות, שיבוט קול מדגימת 30 שניות, יצירת שירים ללא הגבלה ועורך אודיו רב-ערוצי.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
