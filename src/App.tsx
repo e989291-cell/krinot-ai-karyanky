@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import AudioEditorDAW from "./components/AudioEditorDAW";
+import AudioQualityModal from "./components/AudioQualityModal";
 import MusicStudio from "./components/MusicStudio";
+import PodcastStudio from "./components/PodcastStudio";
 import TopBar from "./components/TopBar";
 import VoiceCloneStudio from "./components/VoiceCloneStudio";
 import VoiceLibraryModal from "./components/VoiceLibraryModal";
@@ -39,6 +41,10 @@ export default function App() {
   const [selectedVoice, setSelectedVoice] = useState<VoicePersona>(DEFAULT_MALE_VOICE);
   const [isTopVoicePickerOpen, setIsTopVoicePickerOpen] = useState(false);
   const [yemotSelectedAssetId, setYemotSelectedAssetId] = useState<string | null>(null);
+  const [pendingEditorTransfer, setPendingEditorTransfer] = useState<{
+    asset: AudioAsset;
+    targetTrack: TrackId;
+  } | null>(null);
 
   const [assets, setAssets] = useState<AudioAsset[]>([]);
   const [clones, setClones] = useState<ClonedVoiceProfile[]>([]);
@@ -117,7 +123,7 @@ export default function App() {
     });
   }, []);
 
-  const handleSendToEditor = useCallback(
+  const commitAssetToEditor = useCallback(
     (asset: AudioAsset, targetTrack: TrackId) => {
       setProject((prev) => {
         const trackClips = prev.clips.filter((c) => c.trackId === targetTrack);
@@ -166,6 +172,10 @@ export default function App() {
     },
     [showToast]
   );
+
+  const handleSendToEditor = useCallback((asset: AudioAsset, targetTrack: TrackId) => {
+    setPendingEditorTransfer({ asset, targetTrack });
+  }, []);
 
   const handleSendToYemot = useCallback(
     (asset: AudioAsset) => {
@@ -298,6 +308,18 @@ export default function App() {
                 onSendToEditor={handleSendToEditor}
                 onSendToYemot={handleSendToYemot}
                 onGoToClone={() => setActiveTab("clone")}
+                onGoToMusic={() => setActiveTab("music")}
+              />
+            )}
+
+            {activeTab === "podcast" && (
+              <PodcastStudio
+                assets={assets}
+                favoriteVoiceIds={favoriteVoiceIds}
+                onToggleFavoriteVoice={handleToggleFavoriteVoice}
+                onAssetCreated={handleAssetCreated}
+                onSendToEditor={handleSendToEditor}
+                onSendToYemot={handleSendToYemot}
               />
             )}
 
@@ -347,6 +369,21 @@ export default function App() {
           </>
         )}
       </main>
+
+      {/* Pre-Export Audio Quality Check & Automatic Sound Enhancer Modal */}
+      <AudioQualityModal
+        isOpen={pendingEditorTransfer !== null}
+        asset={pendingEditorTransfer?.asset || null}
+        targetTrack={pendingEditorTransfer?.targetTrack || "voice"}
+        onClose={() => setPendingEditorTransfer(null)}
+        onProceedOriginal={(asset, targetTrack) => {
+          commitAssetToEditor(asset, targetTrack);
+        }}
+        onProceedEnhanced={async (enhancedAsset, targetTrack) => {
+          await handleAssetCreated(enhancedAsset);
+          commitAssetToEditor(enhancedAsset, targetTrack);
+        }}
+      />
 
       {/* Global Top-Bar Voice Picker Modal (10,000 Male Voices) */}
       <VoiceLibraryModal

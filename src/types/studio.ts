@@ -1,4 +1,4 @@
-export type StudioTab = "voiceover" | "clone" | "music" | "editor" | "yemot";
+export type StudioTab = "voiceover" | "podcast" | "clone" | "music" | "editor" | "yemot";
 
 export type BaseGeminiVoice = "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr";
 
@@ -98,10 +98,134 @@ export interface TrackFX {
   eqLowDb: number; // -12 to +12
   eqMidDb: number; // -12 to +12
   eqHighDb: number; // -12 to +12
-  reverbMix: number; // 0 to 0.8
-  delayMix: number; // 0 to 0.6
+  reverbMix: number; // 0 to 0.85
+  reverbDecaySec?: number; // 0.4 to 4.0
+  delayMix: number; // 0 to 0.7
+  delayTimeSec?: number; // 0.08 to 0.75
+  delayFeedback?: number; // 0.05 to 0.7
+  pitchSemitones?: number; // -12 to +12
   compressorEnabled: boolean;
 }
+
+export interface VoiceEffectsConfig {
+  pitchSemitones: number; // -12 to +12
+  reverbMix: number; // 0 to 0.85
+  reverbDecaySec: number; // 0.4 to 4.0
+  delayMix: number; // 0 to 0.7
+  delayTimeSec: number; // 0.08 to 0.75
+  delayFeedback: number; // 0.05 to 0.7
+  eqLowDb: number; // -12 to +12
+  eqMidDb: number; // -12 to +12
+  eqHighDb: number; // -12 to +12
+  compressorEnabled: boolean;
+}
+
+export const DEFAULT_VOICE_EFFECTS: VoiceEffectsConfig = {
+  pitchSemitones: 0,
+  reverbMix: 0,
+  reverbDecaySec: 1.6,
+  delayMix: 0,
+  delayTimeSec: 0.28,
+  delayFeedback: 0.28,
+  eqLowDb: 0,
+  eqMidDb: 0,
+  eqHighDb: 0,
+  compressorEnabled: true,
+};
+
+export interface VoiceEffectPreset {
+  id: string;
+  label: string;
+  fx: VoiceEffectsConfig;
+}
+
+export const VOICE_EFFECT_PRESETS: VoiceEffectPreset[] = [
+  {
+    id: "clean",
+    label: "נקי / אולפן",
+    fx: { ...DEFAULT_VOICE_EFFECTS },
+  },
+  {
+    id: "radio",
+    label: "רדיו חם ומודגש",
+    fx: {
+      pitchSemitones: -0.5,
+      reverbMix: 0.08,
+      reverbDecaySec: 1.0,
+      delayMix: 0,
+      delayTimeSec: 0.24,
+      delayFeedback: 0.2,
+      eqLowDb: 4,
+      eqMidDb: 2,
+      eqHighDb: 3,
+      compressorEnabled: true,
+    },
+  },
+  {
+    id: "hall",
+    label: "אולם קונצרטים (Reverb)",
+    fx: {
+      pitchSemitones: 0,
+      reverbMix: 0.45,
+      reverbDecaySec: 2.8,
+      delayMix: 0.08,
+      delayTimeSec: 0.22,
+      delayFeedback: 0.2,
+      eqLowDb: 1,
+      eqMidDb: 0,
+      eqHighDb: 2,
+      compressorEnabled: true,
+    },
+  },
+  {
+    id: "echo",
+    label: "אקו דרמטי (Delay)",
+    fx: {
+      pitchSemitones: 0,
+      reverbMix: 0.2,
+      reverbDecaySec: 1.8,
+      delayMix: 0.38,
+      delayTimeSec: 0.36,
+      delayFeedback: 0.45,
+      eqLowDb: 2,
+      eqMidDb: 1,
+      eqHighDb: 2,
+      compressorEnabled: true,
+    },
+  },
+  {
+    id: "deep-bass",
+    label: "בס עמוק (-3 Pitch)",
+    fx: {
+      pitchSemitones: -3,
+      reverbMix: 0.16,
+      reverbDecaySec: 1.6,
+      delayMix: 0,
+      delayTimeSec: 0.28,
+      delayFeedback: 0.25,
+      eqLowDb: 5,
+      eqMidDb: 1,
+      eqHighDb: 1,
+      compressorEnabled: true,
+    },
+  },
+  {
+    id: "bright-high",
+    label: "אנרגטי גבוה (+3 Pitch)",
+    fx: {
+      pitchSemitones: 3,
+      reverbMix: 0.12,
+      reverbDecaySec: 1.2,
+      delayMix: 0.1,
+      delayTimeSec: 0.2,
+      delayFeedback: 0.22,
+      eqLowDb: -1,
+      eqMidDb: 2,
+      eqHighDb: 4,
+      compressorEnabled: true,
+    },
+  },
+];
 
 export interface AutoDuckingConfig {
   enabled: boolean;

@@ -156,6 +156,27 @@ export function getFeaturedHebrewVoices(): VoicePersona[] {
   ];
 }
 
+export function getDiverseHebrewMaleVoices(count: number, seed = 0): VoicePersona[] {
+  const result: VoicePersona[] = [];
+  // Rotate across all 3 base neural voices (Charon, Fenrir, Puck) via core order [0, 2, 4, 1, 3]
+  const coreCycle = [0, 2, 4, 1, 3];
+  const langCycle = [0, 1, 2, 3]; // All 4 Hebrew accents
+  const ageCycle = [0, 3, 1, 2]; // Contrast young/deep/adult/mature registers
+  const emoCycle = [3, 1, 2, 4, 0];
+  const archCycle = [1, 6, 2, 0, 4, 3, 8, 9, 5, 7];
+
+  for (let i = 0; i < count; i++) {
+    const idx = i + seed;
+    const cIdx = coreCycle[idx % coreCycle.length];
+    const lIdx = langCycle[Math.floor(idx / 2) % langCycle.length];
+    const gIdx = ageCycle[idx % ageCycle.length];
+    const eIdx = emoCycle[(idx + Math.floor(idx / 3)) % emoCycle.length];
+    const aIdx = archCycle[(idx * 3 + seed) % archCycle.length];
+    result.push(buildPersonaFromIndices(cIdx, lIdx, aIdx, eIdx, gIdx));
+  }
+  return result;
+}
+
 export function queryVoiceMatrix(
   filters: VoiceFilterState,
   favoriteIds: Set<string>,

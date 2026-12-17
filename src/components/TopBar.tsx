@@ -11,6 +11,7 @@ interface TopBarProps {
 
 const NAV_ITEMS: Array<{ id: StudioTab; label: string }> = [
   { id: "voiceover", label: "קריינות חכמה" },
+  { id: "podcast", label: "פודקאסט" },
   { id: "clone", label: "שיבוט קול" },
   { id: "music", label: "יצירת שירים" },
   { id: "editor", label: "עורך אודיו" },
@@ -96,8 +97,8 @@ export default function TopBar({
           <KrinyMicrophoneLogo />
         </button>
 
-        {/* Zone 2: 5 clean single-line Hebrew navigation links */}
-        <nav className="hidden md:flex items-center gap-7" aria-label="ניווט ראשי">
+        {/* Zone 2: 6 clean single-line Hebrew navigation links */}
+        <nav className="hidden md:flex items-center gap-5 lg:gap-6" aria-label="ניווט ראשי">
           {NAV_ITEMS.map((item) => {
             const isActive = activeTab === item.id;
             return (

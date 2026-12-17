@@ -1,5 +1,5 @@
-import { Check, Search, Star, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Check, Loader2, Search, Square, Star, Volume2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AGES,
   ARCHETYPES,
@@ -20,6 +20,7 @@ interface VoiceLibraryModalProps {
 }
 
 const PAGE_SIZE = 24;
+const voicePreviewCache = new Map<string, { audioBase64: string; mimeType: string }>();
 
 export default function VoiceLibraryModal({
   isOpen,
@@ -39,6 +40,36 @@ export default function VoiceLibraryModal({
     onlyFavorites: false,
   });
   const [page, setPage] = useState(0);
+  const [sampleSentence, setSampleSentence] = useState("");
+  const [loadingVoiceId, setLoadingVoiceId] = useState<string | null>(null);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const stopPreviewAudio = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setLoadingVoiceId(null);
+    setPlayingVoiceId(null);
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      stopPreviewAudio();
+      setPreviewError(null);
+    }
+    return () => {
+      stopPreviewAudio();
+    };
+  }, [isOpen]);
 
   const { items, totalCount } = useMemo(
     () => queryVoiceMatrix(filters, favoriteIds, page, PAGE_SIZE),
@@ -52,6 +83,81 @@ export default function VoiceLibraryModal({
   const updateFilter = <K extends keyof VoiceFilterState>(key: K, value: VoiceFilterState[K]) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
     setPage(0);
+  };
+
+  const playCachedOrBase64 = (voiceId: string, audioBase64: string, mimeType: string) => {
+    const audio = new Audio(`data:${mimeType};base64,${audioBase64}`);
+    audio.onended = () => {
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+        setPlayingVoiceId(null);
+      }
+    };
+    audio.onerror = () => {
+      if (audioRef.current === audio) {
+        audioRef.current = null;
+        setPlayingVoiceId(null);
+      }
+    };
+    audioRef.current = audio;
+    setPlayingVoiceId(voiceId);
+    audio.play().catch(() => {
+      setPlayingVoiceId(null);
+    });
+  };
+
+  const handlePreviewVoice = async (persona: VoicePersona) => {
+    if (playingVoiceId === persona.id || loadingVoiceId === persona.id) {
+      stopPreviewAudio();
+      return;
+    }
+
+    stopPreviewAudio();
+    setPreviewError(null);
+
+    const textToSpeak =
+      sampleSentence.trim() ||
+      `שלום וברכה, אני ${persona.displayName}. כך נשמעת הקריינות שלי בסגנון ${persona.archetypeLabel}.`;
+    const cacheKey = `${persona.id}::${textToSpeak}`;
+    const cached = voicePreviewCache.get(cacheKey);
+    if (cached) {
+      playCachedOrBase64(persona.id, cached.audioBase64, cached.mimeType);
+      return;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoadingVoiceId(persona.id);
+
+    try {
+      const res = await fetch("/api/tts/single", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: textToSpeak,
+          voiceName: persona.baseVoice,
+          stylePrompt: persona.stylePrompt,
+          model: "gemini-3.8-flash-lite-tts",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "לא ניתן היה להשמיע דוגמת קול כרגע.");
+      }
+
+      const mimeType = data.mimeType || "audio/wav";
+      voicePreviewCache.set(cacheKey, { audioBase64: data.audioBase64, mimeType });
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoadingVoiceId(null);
+        playCachedOrBase64(persona.id, data.audioBase64, mimeType);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      setLoadingVoiceId(null);
+      setPreviewError(err instanceof Error ? err.message : "שגיאה בהשמעת דוגמת הקול.");
+    }
   };
 
   return (
@@ -179,6 +285,36 @@ export default function VoiceLibraryModal({
               ))}
             </select>
           </div>
+
+          {/* Optional Custom Audition Phrase */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="relative flex-1 min-w-[240px]">
+              <Volume2 className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-sky-400" />
+              <input
+                type="text"
+                value={sampleSentence}
+                onChange={(e) => setSampleSentence(e.target.value)}
+                placeholder="משפט בדיקה להשמעה (אופציונלי) — לחץ 'שמע קול' על כל קריין להאזנה..."
+                className="w-full rounded-lg border border-[#272C37] bg-[#161920] pr-9 pl-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+            {playingVoiceId && (
+              <button
+                type="button"
+                onClick={stopPreviewAudio}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+              >
+                <Square className="h-3 w-3" />
+                <span>עצור השמעה</span>
+              </button>
+            )}
+          </div>
+
+          {previewError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {previewError}
+            </div>
+          )}
         </div>
 
         {/* Voice Grid */}
@@ -257,19 +393,45 @@ export default function VoiceLibraryModal({
                       </button>
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between pt-2 border-t border-[#272C37]/70">
-                      <span className="text-[11px] text-slate-400">
-                        {persona.genderLabel}
-                      </span>
+                    <div className="mt-3 flex items-center justify-between gap-2 pt-2.5 border-t border-[#272C37]/70">
+                      <button
+                        type="button"
+                        onClick={() => handlePreviewVoice(persona)}
+                        aria-label={`השמע דוגמה של ${persona.displayName}`}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                          playingVoiceId === persona.id
+                            ? "border-sky-400 bg-sky-500/20 text-sky-300"
+                            : loadingVoiceId === persona.id
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                              : "border-[#272C37] bg-[#141821] text-sky-300 hover:border-sky-400/60 hover:bg-sky-500/10"
+                        }`}
+                      >
+                        {loadingVoiceId === persona.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : playingVoiceId === persona.id ? (
+                          <Square className="h-3 w-3" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {loadingVoiceId === persona.id
+                            ? "טוען..."
+                            : playingVoiceId === persona.id
+                              ? "עצור"
+                              : "שמע קול"}
+                        </span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {
+                          stopPreviewAudio();
                           onSelectVoice(persona);
                           onClose();
                         }}
                         className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                           isSelected
-                            ? "bg-amber-500 text-slate-950"
+                            ? "bg-amber-500 text-slate-950 font-semibold"
                             : "bg-[#242935] text-slate-200 hover:bg-amber-500 hover:text-slate-950"
                         }`}
                       >

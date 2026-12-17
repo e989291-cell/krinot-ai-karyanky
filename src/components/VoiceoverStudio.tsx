@@ -3,26 +3,39 @@ import {
   BookOpen,
   Download,
   Layers,
+  Loader2,
   Mic2,
+  Music,
   PhoneOutgoing,
   Play,
   Plus,
+  Shuffle,
   Sparkles,
   Square,
   Trash2,
+  Upload,
   Users,
   Volume2,
   Wand2,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ScriptExample, VOICEOVER_EXAMPLES, YEMOT_CATEGORIES } from "../data/examples";
-import { getFeaturedHebrewVoices, TOTAL_VOICE_PERSONAS } from "../data/voiceMatrix";
+import {
+  getDiverseHebrewMaleVoices,
+  getFeaturedHebrewVoices,
+  TOTAL_VOICE_PERSONAS,
+} from "../data/voiceMatrix";
 import { AudioAsset, ClonedVoiceProfile, VoicePersona } from "../types/studio";
 import {
   decodeBase64ToAudioBuffer,
+  decodeBlobToAudioBuffer,
+  encodeAudioBufferToWav,
   extractWaveformPeaks,
   formatTimecode,
   getAudioContext,
+  mixVoiceAndMusicToWav,
+  renderMusicScoreToWav,
+  stitchWordSegmentsToWav,
 } from "../utils/audioEngine";
 import VoiceLibraryModal from "./VoiceLibraryModal";
 
@@ -37,6 +50,7 @@ interface VoiceoverStudioProps {
   onSendToEditor: (asset: AudioAsset, targetTrack: "voice" | "music" | "sfx") => void;
   onSendToYemot: (asset: AudioAsset) => void;
   onGoToClone: () => void;
+  onGoToMusic: () => void;
 }
 
 interface DialogueLine {
@@ -47,13 +61,89 @@ interface DialogueLine {
 
 const FEATURED_VOICES = getFeaturedHebrewVoices();
 
-const EXPRESSION_CHIPS = [
-  { label: "צחוק טבעי", token: "<laugh>" },
-  { label: "נשימה", token: "<breath>" },
-  { label: "הפתעה", token: "<gasp>" },
-  { label: "אישור (כן)", token: "|yeah|" },
-  { label: "הנהון (אממ)", token: "|mhm|" },
+type ExpressionCategory = "all" | "sounds" | "emotions" | "pacing";
+
+interface ExpressionChip {
+  label: string;
+  token: string;
+  category: Exclude<ExpressionCategory, "all">;
+}
+
+const EXPRESSION_CHIPS: ExpressionChip[] = [
+  // 5 existing
+  { label: "צחוק טבעי", token: "<laugh>", category: "sounds" },
+  { label: "נשימה", token: "<breath>", category: "sounds" },
+  { label: "הפתעה", token: "<gasp>", category: "sounds" },
+  { label: "אישור (כן)", token: "|yeah|", category: "sounds" },
+  { label: "הנהון (אממ)", token: "|mhm|", category: "sounds" },
+  // +25 new expressions (30 total)
+  { label: "אנחה", token: "<sigh>", category: "sounds" },
+  { label: "גיחוך קל", token: "<chuckle>", category: "sounds" },
+  { label: "כחכוח גרון", token: "<cough>", category: "sounds" },
+  { label: "פיהוק", token: "<yawn>", category: "sounds" },
+  { label: "צחוק מתגלגל", token: "<giggle>", category: "sounds" },
+  { label: "שריקה קלה", token: "<whistle>", category: "sounds" },
+  { label: "בכי קל", token: "<sob>", category: "sounds" },
+  { label: "אנחת רווחה", token: "<relieved sigh>", category: "sounds" },
+  { label: "תדהמה", token: "|whoa|", category: "sounds" },
+  { label: "אהה (הבנה)", token: "|aha|", category: "sounds" },
+
+  { label: "לחישה", token: "[whispering]", category: "emotions" },
+  { label: "התלהבות", token: "[excited]", category: "emotions" },
+  { label: "דרמטי", token: "[dramatically]", category: "emotions" },
+  { label: "שמח וחייכני", token: "[cheerfully]", category: "emotions" },
+  { label: "רגוע ושליו", token: "[calmly]", category: "emotions" },
+  { label: "רציני וסמכותי", token: "[seriously]", category: "emotions" },
+  { label: "חם ומזמין", token: "[warmly]", category: "emotions" },
+  { label: "מסתורי", token: "[mysteriously]", category: "emotions" },
+  { label: "עצוב ומרגש", token: "[sadly]", category: "emotions" },
+  { label: "גאה ובטוח", token: "[proudly]", category: "emotions" },
+
+  { label: "צעקה / הכרזה", token: "[shouting]", category: "pacing" },
+  { label: "דחוף ומהיר", token: "[urgently]", category: "pacing" },
+  { label: "דיבור איטי", token: "[slowly]", category: "pacing" },
+  { label: "עצירה קצרה", token: "[short pause]", category: "pacing" },
+  { label: "קול בס עמוק", token: "[deep voice]", category: "pacing" },
 ];
+
+const EXPRESSION_CATEGORIES: Array<{ id: ExpressionCategory; label: string }> = [
+  { id: "all", label: `הכל (${EXPRESSION_CHIPS.length})` },
+  { id: "sounds", label: "צלילים ותגובות" },
+  { id: "emotions", label: "רגשות וטון" },
+  { id: "pacing", label: "קצב והדגשה" },
+];
+
+function splitSpokenWordUnits(raw: string): string[] {
+  const matches = raw.trim().match(/\[[^\]]+\]|<[^>]+>|\|[^|]+\||\S+/g);
+  if (!matches || matches.length === 0) return [];
+  const isTag = (t: string) =>
+    (t.startsWith("[") && t.endsWith("]")) ||
+    (t.startsWith("<") && t.endsWith(">")) ||
+    (t.startsWith("|") && t.endsWith("|"));
+
+  const units: string[] = [];
+  let pendingTags: string[] = [];
+  for (const tok of matches) {
+    if (isTag(tok)) {
+      pendingTags.push(tok);
+    } else {
+      if (pendingTags.length > 0) {
+        units.push(`${pendingTags.join(" ")} ${tok}`);
+        pendingTags = [];
+      } else {
+        units.push(tok);
+      }
+    }
+  }
+  if (pendingTags.length > 0) {
+    if (units.length > 0) {
+      units[units.length - 1] = `${units[units.length - 1]} ${pendingTags.join(" ")}`;
+    } else {
+      units.push(pendingTags.join(" "));
+    }
+  }
+  return units;
+}
 
 export default function VoiceoverStudio({
   selectedVoice,
@@ -66,6 +156,7 @@ export default function VoiceoverStudio({
   onSendToEditor,
   onSendToYemot,
   onGoToClone,
+  onGoToMusic,
 }: VoiceoverStudioProps) {
   const [mode, setMode] = useState<"single" | "dialogue">("single");
   const [selectedCloneId, setSelectedCloneId] = useState<string>("");
@@ -100,9 +191,20 @@ export default function VoiceoverStudio({
 
   // Voice audition preview state
   const [isAuditioning, setIsAuditioning] = useState(false);
+  const [auditioningVoiceId, setAuditioningVoiceId] = useState<string | null>(null);
 
-  // Library Modal target
-  const [libraryTarget, setLibraryTarget] = useState<"single" | "A" | "B" | null>(null);
+  // Per-word voice mode ("same" = uniform voice, "per_word" = different voice for each word!)
+  const [expressionCategory, setExpressionCategory] = useState<ExpressionCategory>("all");
+  const [wordVoiceMode, setWordVoiceMode] = useState<"same" | "per_word">("same");
+  const [wordVoiceOverrides, setWordVoiceOverrides] = useState<Record<number, VoicePersona>>({});
+  const [wordSeed, setWordSeed] = useState<number>(0);
+  const [wordGapMs, setWordGapMs] = useState<number>(45);
+  const [generationProgress, setGenerationProgress] = useState<string | null>(null);
+
+  // Library Modal target (single voice, speaker A/B, or specific word index)
+  const [libraryTarget, setLibraryTarget] = useState<
+    "single" | "A" | "B" | { wordIndex: number } | null
+  >(null);
 
   // Generation & Playback state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -110,6 +212,132 @@ export default function VoiceoverStudio({
   const [latestAsset, setLatestAsset] = useState<AudioAsset | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
+
+  const scriptWords = useMemo(() => splitSpokenWordUnits(text), [text]);
+
+  const visibleExpressions = useMemo(
+    () =>
+      expressionCategory === "all"
+        ? EXPRESSION_CHIPS
+        : EXPRESSION_CHIPS.filter((c) => c.category === expressionCategory),
+    [expressionCategory]
+  );
+
+  const autoDiverseWordVoices = useMemo(
+    () => getDiverseHebrewMaleVoices(Math.max(1, scriptWords.length), wordSeed),
+    [scriptWords.length, wordSeed]
+  );
+
+  const getVoiceForWord = (idx: number): VoicePersona => {
+    if (wordVoiceOverrides[idx]) return wordVoiceOverrides[idx];
+    return autoDiverseWordVoices[idx % autoDiverseWordVoices.length] || selectedVoice;
+  };
+
+  const applyDifferentVoiceToEveryWord = () => {
+    setWordVoiceOverrides({});
+    setWordSeed((s) => s + 1);
+  };
+
+  const applySameVoiceToAllWords = () => {
+    const next: Record<number, VoicePersona> = {};
+    for (let i = 0; i < scriptWords.length; i++) {
+      next[i] = selectedVoice;
+    }
+    setWordVoiceOverrides(next);
+  };
+
+  // Background Music Mix directly underneath per-word voice selector (supports Song Creator tracks + upload + quick AI track!)
+  const [enableBgMusic, setEnableBgMusic] = useState<boolean>(false);
+  const [selectedMusicId, setSelectedMusicId] = useState<string>("");
+  const [bgVoiceVol, setBgVoiceVol] = useState<number>(1.05);
+  const [bgMusicVol, setBgMusicVol] = useState<number>(0.34);
+  const [bgAutoDuck, setBgAutoDuck] = useState<boolean>(true);
+  const [quickMusicPrompt, setQuickMusicPrompt] = useState<string>("");
+  const [isComposingQuickMusic, setIsComposingQuickMusic] = useState<boolean>(false);
+
+  const musicTracks = useMemo(
+    () => assets.filter((a) => a.type === "music" || a.type === "uploaded"),
+    [assets]
+  );
+
+  useEffect(() => {
+    if (!selectedMusicId && musicTracks.length > 0) {
+      setSelectedMusicId(musicTracks[0].id);
+    }
+  }, [musicTracks, selectedMusicId]);
+
+  const selectedMusicTrack =
+    musicTracks.find((m) => m.id === selectedMusicId) || musicTracks[0] || null;
+
+  const handleUploadBgMusicFile = async (file: File | undefined) => {
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const buffer = await decodeBlobToAudioBuffer(file);
+      const peaks = extractWaveformPeaks(buffer, 120);
+      const { wavBase64, durationSec } = encodeAudioBufferToWav(buffer);
+      const uploaded: AudioAsset = {
+        id: `vo-bgmus-${Date.now()}`,
+        title: file.name.replace(/\.[^/.]+$/, ""),
+        type: "uploaded",
+        audioBase64: wavBase64,
+        mimeType: "audio/wav",
+        durationSec,
+        peaks,
+        createdAt: Date.now(),
+        subtitle: "מוזיקת רקע לקריינות",
+      };
+      await onAssetCreated(uploaded);
+      setSelectedMusicId(uploaded.id);
+      setEnableBgMusic(true);
+    } catch {
+      setErrorMsg("לא ניתן היה לטעון את קובץ המוזיקה שנבחר.");
+    }
+  };
+
+  const handleQuickCreateMusicTrack = async () => {
+    setErrorMsg(null);
+    setIsComposingQuickMusic(true);
+    try {
+      await getAudioContext().resume().catch(() => {});
+      const promptToUse =
+        quickMusicPrompt.trim() || "מנגינת רקע קצבית, נעימה ומעוררת השראה לקריינות";
+      const res = await fetch("/api/music/compose", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: promptToUse,
+          genre: "רקע מודרני לקריינות",
+          mood: "מרומם וזורם",
+          bpm: 104,
+          includeLyrics: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "שגיאה ביצירת מוזיקת רקע");
+
+      const rendered = await renderMusicScoreToWav(data.score, 26);
+      const songAsset: AudioAsset = {
+        id: `song-quick-${Date.now()}`,
+        title: data.score?.title || "מוזיקת רקע מיוצר השירים",
+        type: "music",
+        audioBase64: rendered.wavBase64,
+        mimeType: "audio/wav",
+        durationSec: rendered.durationSec,
+        peaks: rendered.peaks,
+        createdAt: Date.now(),
+        subtitle: `נוצר מיוצר השירים · ${data.score?.bpm || 104} BPM`,
+      };
+      await onAssetCreated(songAsset);
+      setSelectedMusicId(songAsset.id);
+      setEnableBgMusic(true);
+      playAsset(songAsset);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "שגיאה ביצירת מוזיקת הרקע");
+    } finally {
+      setIsComposingQuickMusic(false);
+    }
+  };
 
   const activeClone = clones.find((c) => c.id === selectedCloneId) || null;
   const voiceAssets = assets.filter(
@@ -201,6 +429,42 @@ export default function VoiceoverStudio({
     }
   };
 
+  const handlePreviewFeaturedVoice = async (persona: VoicePersona) => {
+    const previewKey = `featured-${persona.id}`;
+    if (playingId === previewKey) {
+      stopPreview();
+      return;
+    }
+    setErrorMsg(null);
+    setAuditioningVoiceId(persona.id);
+    stopPreview();
+    try {
+      const sampleLine = `שלום וברכה, אני ${persona.displayName}. כך נשמעת הקריינות שלי בסגנון ${persona.archetypeLabel}.`;
+      const res = await fetch("/api/tts/single", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: sampleLine,
+          voiceName: persona.baseVoice,
+          stylePrompt: persona.stylePrompt,
+          model: "gemini-3.8-flash-lite-tts",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "שגיאה בהשמעת דוגמת הקול");
+
+      const audio = new Audio(`data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`);
+      audio.onended = () => setPlayingId(null);
+      audio.play().catch(() => setPlayingId(null));
+      setAudioEl(audio);
+      setPlayingId(previewKey);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "שגיאה בהשמעת דוגמת הקול");
+    } finally {
+      setAuditioningVoiceId(null);
+    }
+  };
+
   const handleAdaptWording = async (optimizeExisting = false) => {
     setErrorMsg(null);
     setWordingTips([]);
@@ -277,6 +541,7 @@ export default function VoiceoverStudio({
 
   const handleGenerateVoiceover = async () => {
     setErrorMsg(null);
+    setGenerationProgress(null);
     setIsGenerating(true);
 
     try {
@@ -287,53 +552,195 @@ export default function VoiceoverStudio({
           throw new Error("יש להזין טקסט להקראה.");
         }
 
-        const voiceName = activeClone
-          ? activeClone.recommendedVoiceName
-          : selectedVoice.baseVoice;
-        const stylePrompt = customStyleOverride.trim()
-          ? customStyleOverride.trim()
-          : activeClone
-            ? activeClone.stylePrompt
-            : selectedVoice.stylePrompt;
+        if (wordVoiceMode === "per_word") {
+          const words = splitSpokenWordUnits(text);
+          if (words.length === 0) {
+            throw new Error("יש להזין לפחות מילה אחת.");
+          }
 
-        const res = await fetch("/api/tts/single", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text: text.trim(),
-            voiceName,
-            stylePrompt,
-            model: "gemini-3.8-flash-tts",
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "שגיאה ביצירת הקריינות");
+          // Group consecutive words that share the exact same voice ID for smoother phrasing
+          const groupedSegments: Array<{ text: string; voice: VoicePersona }> = [];
+          for (let i = 0; i < words.length; i++) {
+            const voice = getVoiceForWord(i);
+            const prev = groupedSegments[groupedSegments.length - 1];
+            if (prev && prev.voice.id === voice.id) {
+              prev.text = `${prev.text} ${words[i]}`;
+            } else {
+              groupedSegments.push({ text: words[i], voice });
+            }
+          }
 
-        const buffer = await decodeBase64ToAudioBuffer(data.audioBase64);
-        const peaks = extractWaveformPeaks(buffer, 100);
-        const asset: AudioAsset = {
-          id: `vo-${Date.now()}`,
-          title: activeClone
-            ? `קריינות משובטת (${activeClone.name})`
-            : `קריינות · ${selectedVoice.displayName}`,
-          type: activeClone ? "cloned_voiceover" : "voiceover",
-          audioBase64: data.audioBase64,
-          mimeType: data.mimeType || "audio/wav",
-          durationSec: buffer.duration,
-          peaks,
-          createdAt: Date.now(),
-          subtitle: text.trim().slice(0, 70),
-          defaultPitchSemitones: activeClone
-            ? activeClone.pitchSemitones
-            : selectedVoice.pitchOffset,
-          defaultEq: activeClone
-            ? { low: activeClone.eqLowDb, mid: activeClone.eqMidDb, high: activeClone.eqHighDb }
-            : undefined,
-        };
+          if (groupedSegments.length > 30) {
+            throw new Error(
+              `במצב "קול אחר לכל מילה" ניתן להפיק עד 30 החלפות קול בהפקה אחת (כרגע יש ${groupedSegments.length}). קצר מעט את הטקסט או אחד קולות בחלק מהמילים.`
+            );
+          }
 
-        await onAssetCreated(asset);
-        setLatestAsset(asset);
-        playAsset(asset);
+          // Synthesize segments in small parallel batches of 3 with live progress
+          const results: Array<{ audioBase64: string; pitchSemitones: number }> = new Array(
+            groupedSegments.length
+          );
+          let completed = 0;
+          const batchSize = 3;
+
+          for (let start = 0; start < groupedSegments.length; start += batchSize) {
+            const slice = groupedSegments.slice(start, start + batchSize);
+            setGenerationProgress(
+              `מפיק קולות למילים (${Math.min(start + 1, groupedSegments.length)}–${Math.min(
+                start + slice.length,
+                groupedSegments.length
+              )} מתוך ${groupedSegments.length})...`
+            );
+
+            await Promise.all(
+              slice.map(async (seg, offset) => {
+                const segIdx = start + offset;
+                const res = await fetch("/api/tts/single", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    text: seg.text,
+                    voiceName: seg.voice.baseVoice,
+                    stylePrompt: customStyleOverride.trim()
+                      ? `${seg.voice.stylePrompt}. ${customStyleOverride.trim()}`
+                      : seg.voice.stylePrompt,
+                    model: "gemini-3.8-flash-lite-tts",
+                  }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                  throw new Error(
+                    data.error || `שגיאה בהפקת הקול עבור "${seg.text}"`
+                  );
+                }
+                results[segIdx] = {
+                  audioBase64: data.audioBase64,
+                  pitchSemitones: seg.voice.pitchOffset ?? 0,
+                };
+                completed++;
+                setGenerationProgress(
+                  `הופקו ${completed} מתוך ${groupedSegments.length} קטעי קול...`
+                );
+              })
+            );
+          }
+
+          setGenerationProgress("מחבר את כל המילים לקובץ אודיו אחד חלק...");
+          const stitched = await stitchWordSegmentsToWav(results, wordGapMs / 1000);
+          const uniqueVoiceCount = new Set(groupedSegments.map((s) => s.voice.id)).size;
+
+          let finalBase64 = stitched.wavBase64;
+          let finalDuration = stitched.durationSec;
+          let finalPeaks = stitched.peaks;
+          let titleSuffix = "";
+
+          if (enableBgMusic && selectedMusicTrack) {
+            setGenerationProgress("משלב מוזיקת רקע עם הנמכה אוטומטית בדיבור...");
+            const mixed = await mixVoiceAndMusicToWav({
+              voiceBase64: stitched.wavBase64,
+              musicBase64: selectedMusicTrack.audioBase64,
+              voiceVolume: bgVoiceVol,
+              musicVolume: bgMusicVol,
+              autoDuck: bgAutoDuck,
+              duckDepthDb: -11,
+              introSec: 0.6,
+              outroSec: 1.4,
+            });
+            finalBase64 = mixed.wavBase64;
+            finalDuration = mixed.durationSec;
+            finalPeaks = mixed.peaks;
+            titleSuffix = ` + ${selectedMusicTrack.title}`;
+          }
+
+          const asset: AudioAsset = {
+            id: `vo-multiword-${Date.now()}`,
+            title: `קריינות מרובת קולות (${uniqueVoiceCount} קולות · ${words.length} מילים)${titleSuffix}`,
+            type: "voiceover",
+            audioBase64: finalBase64,
+            mimeType: "audio/wav",
+            durationSec: finalDuration,
+            peaks: finalPeaks,
+            createdAt: Date.now(),
+            subtitle: text.trim().slice(0, 70),
+          };
+
+          await onAssetCreated(asset);
+          setLatestAsset(asset);
+          playAsset(asset);
+        } else {
+          const voiceName = activeClone
+            ? activeClone.recommendedVoiceName
+            : selectedVoice.baseVoice;
+          const stylePrompt = customStyleOverride.trim()
+            ? customStyleOverride.trim()
+            : activeClone
+              ? activeClone.stylePrompt
+              : selectedVoice.stylePrompt;
+
+          const res = await fetch("/api/tts/single", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: text.trim(),
+              voiceName,
+              stylePrompt,
+              model: "gemini-3.8-flash-tts",
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "שגיאה ביצירת הקריינות");
+
+          let finalBase64: string = data.audioBase64;
+          let finalMime: string = data.mimeType || "audio/wav";
+          const buffer = await decodeBase64ToAudioBuffer(data.audioBase64);
+          let finalDuration = buffer.duration;
+          let finalPeaks = extractWaveformPeaks(buffer, 100);
+          let musicTag = "";
+
+          if (enableBgMusic && selectedMusicTrack) {
+            setGenerationProgress("משלב מוזיקת רקע עם הנמכה אוטומטית בדיבור...");
+            const mixed = await mixVoiceAndMusicToWav({
+              voiceBase64: data.audioBase64,
+              musicBase64: selectedMusicTrack.audioBase64,
+              voiceVolume: bgVoiceVol,
+              musicVolume: bgMusicVol,
+              autoDuck: bgAutoDuck,
+              duckDepthDb: -11,
+              introSec: 0.6,
+              outroSec: 1.4,
+            });
+            finalBase64 = mixed.wavBase64;
+            finalMime = "audio/wav";
+            finalDuration = mixed.durationSec;
+            finalPeaks = mixed.peaks;
+            musicTag = ` + ${selectedMusicTrack.title}`;
+          }
+
+          const asset: AudioAsset = {
+            id: `vo-${Date.now()}`,
+            title:
+              (activeClone
+                ? `קריינות משובטת (${activeClone.name})`
+                : `קריינות · ${selectedVoice.displayName}`) + musicTag,
+            type: activeClone ? "cloned_voiceover" : "voiceover",
+            audioBase64: finalBase64,
+            mimeType: finalMime,
+            durationSec: finalDuration,
+            peaks: finalPeaks,
+            createdAt: Date.now(),
+            subtitle: text.trim().slice(0, 70),
+            defaultPitchSemitones: activeClone
+              ? activeClone.pitchSemitones
+              : selectedVoice.pitchOffset,
+            defaultEq: activeClone
+              ? { low: activeClone.eqLowDb, mid: activeClone.eqMidDb, high: activeClone.eqHighDb }
+              : undefined,
+          };
+
+          await onAssetCreated(asset);
+          setLatestAsset(asset);
+          playAsset(asset);
+        }
       } else {
         const cleanLines = dialogueLines.filter((l) => l.text.trim());
         if (cleanLines.length === 0) {
@@ -383,6 +790,7 @@ export default function VoiceoverStudio({
       setErrorMsg(err instanceof Error ? err.message : "אירעה שגיאה בהפקת השמע");
     } finally {
       setIsGenerating(false);
+      setGenerationProgress(null);
     }
   };
 
@@ -537,6 +945,7 @@ export default function VoiceoverStudio({
             <div className="rounded-xl border border-[#272C37] bg-[#161920] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-sm font-semibold text-white">טקסט להקראה</label>
+
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
@@ -545,35 +954,344 @@ export default function VoiceoverStudio({
                     className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 hover:text-sky-300 disabled:opacity-40 cursor-pointer"
                   >
                     <Wand2 className="h-3.5 w-3.5" />
-                    <span>שפר והתאם טקסט זה לקריינות</span>
+                    <span>שפר והתאם טקסט זה</span>
                   </button>
                   <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {text.length} תווים
+                    {scriptWords.length} מילים
                   </span>
                 </div>
               </div>
 
               <textarea
-                rows={7}
+                rows={wordVoiceMode === "per_word" ? 4 : 6}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder="הקלד או הדבק כאן כל טקסט בעברית או בכל שפה אחרת..."
                 className="w-full rounded-lg border border-[#272C37] bg-[#0F1115] p-4 text-sm leading-relaxed text-white placeholder:text-slate-500 focus:border-amber-500 focus:outline-none resize-y"
               />
 
-              {/* Quick Expression Tags */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-slate-400">הוסף הבעה לטקסט:</span>
-                {EXPRESSION_CHIPS.map((chip) => (
+              {/* 30 Vocal Expressions Panel (Always Visible) */}
+              <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-amber-400">
+                    הוסף הבעה לטקסט ({EXPRESSION_CHIPS.length} הבעות קוליות):
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {EXPRESSION_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setExpressionCategory(cat.id)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          expressionCategory === cat.id
+                            ? "bg-amber-500 text-slate-950 font-semibold"
+                            : "bg-[#161920] text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 max-h-[140px] overflow-y-auto pt-0.5">
+                  {visibleExpressions.map((chip) => (
+                    <button
+                      key={chip.token}
+                      type="button"
+                      onClick={() => setText((prev) => `${prev.trim()} ${chip.token}`)}
+                      className="rounded-md border border-[#272C37] bg-[#161920] px-2.5 py-1 text-xs text-slate-200 hover:border-amber-500/60 hover:text-amber-300 transition-colors cursor-pointer"
+                    >
+                      + {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Voice Selection Per Word — Placed Directly Underneath Expressions */}
+              <div className="rounded-lg border border-sky-400/35 bg-[#0F1115] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">
+                      בחירת קול לכל מילה או אותו קול
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {wordVoiceMode === "per_word"
+                        ? "לחץ על כל מילה למטה כדי לבחור ולהשמיע לה קול אישי מתוך 10,000 הקולות"
+                        : "כרגע כל הטקסט מוקרא באותו קול — החלף ל\"קול אחר לכל מילה\" כדי לבחור קול לכל מילה"}
+                    </div>
+                  </div>
+
+                  {/* Same Voice vs Different Voice Per Word Toggle */}
+                  <div className="flex items-center gap-1 rounded-lg border border-[#272C37] bg-[#161920] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setWordVoiceMode("same")}
+                      className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        wordVoiceMode === "same"
+                          ? "bg-amber-500 text-slate-950"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      אותו קול
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWordVoiceMode("per_word")}
+                      className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        wordVoiceMode === "per_word"
+                          ? "bg-sky-400 text-slate-950"
+                          : "text-slate-300 hover:text-white"
+                      }`}
+                    >
+                      קול אחר לכל מילה
+                    </button>
+                  </div>
+                </div>
+
+                {wordVoiceMode === "per_word" && (
+                  <div className="space-y-3 pt-2 border-t border-[#272C37]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={applyDifferentVoiceToEveryWord}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-sky-400/50 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          <Shuffle className="h-3.5 w-3.5" />
+                          <span>קול שונה לכל מילה</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={applySameVoiceToAllWords}
+                          className="rounded-md border border-[#272C37] bg-[#161920] px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          אחד הכל לקול הפעיל ({selectedVoice.displayName})
+                        </button>
+                      </div>
+
+                      {/* Word Gap Slider */}
+                      <div className="flex items-center gap-2.5 text-[11px] text-slate-400">
+                        <span className="whitespace-nowrap">רווח בין מילים:</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={220}
+                          step={5}
+                          value={wordGapMs}
+                          onChange={(e) => setWordGapMs(Number(e.target.value))}
+                          className="studio-slider studio-slider-cyan w-28"
+                        />
+                        <span className="font-mono text-sky-300 tabular-nums">{wordGapMs}ms</span>
+                      </div>
+                    </div>
+
+                    {scriptWords.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-slate-500">
+                        הקלד מילים למעלה כדי לבחור קול לכל מילה.
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2 max-h-[220px] overflow-y-auto pt-1">
+                        {scriptWords.map((word, idx) => {
+                          const assigned = getVoiceForWord(idx);
+                          const colorStyles =
+                            assigned.baseVoice === "Charon"
+                              ? "border-amber-500/50 bg-amber-500/10 hover:border-amber-400"
+                              : assigned.baseVoice === "Fenrir"
+                                ? "border-sky-400/50 bg-sky-500/10 hover:border-sky-300"
+                                : "border-emerald-400/50 bg-emerald-500/10 hover:border-emerald-300";
+                          return (
+                            <button
+                              key={`${idx}-${word}`}
+                              type="button"
+                              onClick={() => setLibraryTarget({ wordIndex: idx })}
+                              title={`לחץ להחלפת הקול של המילה "${word}"`}
+                              className={`rounded-lg border px-2.5 py-1.5 text-right transition-colors cursor-pointer ${colorStyles}`}
+                            >
+                              <div className="text-xs font-bold text-white leading-tight">
+                                {word}
+                              </div>
+                              <div className="text-[10px] text-slate-300 mt-0.5 flex items-center gap-1">
+                                <span>{assigned.displayName}</span>
+                                <span className="font-mono text-slate-400">
+                                  #{assigned.voiceNumber}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Background Music Mix Section — Placed Directly Underneath Per-Word Voice Selector */}
+              <div className="rounded-lg border border-emerald-500/35 bg-[#0F1115] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Music className="h-4 w-4 text-emerald-400" />
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        הוספת מוזיקת רקע לקריינות (כולל שירים מיוצר השירים)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {enableBgMusic && selectedMusicTrack
+                          ? `ישולב אוטומטית: ${selectedMusicTrack.title}`
+                          : "בחר שיר שיצרת ביוצר השירים, צור מנגינת רקע כאן או העלה קובץ מוזיקה"}
+                      </div>
+                    </div>
+                  </div>
+
                   <button
-                    key={chip.token}
                     type="button"
-                    onClick={() => setText((prev) => `${prev.trim()} ${chip.token}`)}
-                    className="rounded-md border border-[#272C37] bg-[#1D212B] px-2.5 py-1 text-xs text-slate-300 hover:border-amber-500/50 hover:text-amber-300 transition-colors cursor-pointer"
+                    onClick={() => setEnableBgMusic((v) => !v)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                      enableBgMusic
+                        ? "bg-emerald-500 text-slate-950"
+                        : "border border-[#272C37] bg-[#161920] text-slate-300 hover:text-white"
+                    }`}
                   >
-                    + {chip.label}
+                    {enableBgMusic ? "מוזיקת רקע פעילה" : "הוסף מוזיקת רקע"}
                   </button>
-                ))}
+                </div>
+
+                {enableBgMusic && (
+                  <div className="space-y-3 pt-2 border-t border-[#272C37]">
+                    {/* Choose from Song Creator / Library OR Upload OR Open Song Creator */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedMusicTrack?.id || ""}
+                        onChange={(e) => setSelectedMusicId(e.target.value)}
+                        aria-label="בחר מוזיקת רקע מיוצר השירים או מהספרייה"
+                        className="flex-1 min-w-[200px] rounded-lg border border-[#272C37] bg-[#161920] px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                      >
+                        {musicTracks.length === 0 ? (
+                          <option value="">
+                            אין עדיין שירים — צור למטה, העלה מהמחשב או פתח את יוצר השירים
+                          </option>
+                        ) : (
+                          musicTracks.map((track) => (
+                            <option key={track.id} value={track.id}>
+                              {track.type === "music" ? "🎵 [יוצר שירים] " : "📁 [קובץ] "}
+                              {track.title} ({formatTimecode(track.durationSec)})
+                            </option>
+                          ))
+                        )}
+                      </select>
+
+                      {selectedMusicTrack && (
+                        <button
+                          type="button"
+                          onClick={() => playAsset(selectedMusicTrack)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#272C37] bg-[#161920] px-2.5 py-2 text-xs font-medium text-amber-400 hover:bg-[#1E232D] cursor-pointer"
+                        >
+                          {playingId === selectedMusicTrack.id ? (
+                            <Square className="h-3.5 w-3.5" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                          <span>{playingId === selectedMusicTrack.id ? "עצור" : "שמע"}</span>
+                        </button>
+                      )}
+
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#272C37] bg-[#161920] px-3 py-2 text-xs font-medium text-sky-300 hover:bg-[#1E232D] cursor-pointer whitespace-nowrap">
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>העלה שיר</span>
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          className="hidden"
+                          onChange={(e) => handleUploadBgMusicFile(e.target.files?.[0])}
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={onGoToMusic}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>פתח את יוצר השירים</span>
+                      </button>
+                    </div>
+
+                    {/* Quick Instant Song Creator Bar right inside Voiceover */}
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={quickMusicPrompt}
+                        onChange={(e) => setQuickMusicPrompt(e.target.value)}
+                        placeholder="או תאר סגנון ליצירת מנגינת רקע חדשה מיוצר השירים (לדוגמה: פסנתר מרגש / ביט אנרגטי לפרסומת)..."
+                        className="flex-1 rounded-lg border border-[#272C37] bg-[#161920] px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={isComposingQuickMusic}
+                        onClick={handleQuickCreateMusicTrack}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        {isComposingQuickMusic ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Music className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {isComposingQuickMusic ? "יוצר מנגינה..." : "צור מוזיקת רקע כאן"}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Voice vs Music Volume & Auto-Ducking */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="rounded-md border border-[#272C37] bg-[#161920] px-3 py-2 space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-amber-400 font-semibold">עוצמת הקריינות</span>
+                          <span className="font-mono text-slate-300 tabular-nums">
+                            {Math.round(bgVoiceVol * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.4}
+                          max={1.5}
+                          step={0.05}
+                          value={bgVoiceVol}
+                          onChange={(e) => setBgVoiceVol(Number(e.target.value))}
+                          className="studio-slider w-full"
+                        />
+                      </div>
+
+                      <div className="rounded-md border border-[#272C37] bg-[#161920] px-3 py-2 space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-emerald-400 font-semibold">עוצמת המוזיקה</span>
+                          <span className="font-mono text-slate-300 tabular-nums">
+                            {Math.round(bgMusicVol * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={1.0}
+                          step={0.05}
+                          value={bgMusicVol}
+                          onChange={(e) => setBgMusicVol(Number(e.target.value))}
+                          className="studio-slider studio-slider-cyan w-full"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bgAutoDuck}
+                        onChange={(e) => setBgAutoDuck(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-emerald-500"
+                      />
+                      <span>הנמכה אוטומטית של המוזיקה בזמן הדיבור (Auto-Ducking)</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               {/* Optional Custom Voice Design Style */}
@@ -719,9 +1437,11 @@ export default function VoiceoverStudio({
               <Sparkles className="h-4 w-4" />
               <span>
                 {isGenerating
-                  ? "מפיק קריינות באיכות אולפן..."
+                  ? generationProgress || "מפיק קריינות באיכות אולפן..."
                   : mode === "single"
-                    ? "צור קריינות עכשיו"
+                    ? wordVoiceMode === "per_word"
+                      ? "צור קריינות (קול לכל מילה)"
+                      : "צור קריינות עכשיו"
                     : "הפק דיאלוג דו-קולי"}
               </span>
             </button>
@@ -859,27 +1579,52 @@ export default function VoiceoverStudio({
                 <div className="grid grid-cols-2 gap-2">
                   {FEATURED_VOICES.map((v) => {
                     const isPicked = !activeClone && selectedVoice.id === v.id;
+                    const isPreviewPlaying = playingId === `featured-${v.id}`;
+                    const isPreviewLoading = auditioningVoiceId === v.id;
                     return (
-                      <button
+                      <div
                         key={v.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedCloneId("");
-                          onSelectVoice(v);
-                        }}
-                        className={`rounded-lg border p-2.5 text-right transition-colors cursor-pointer ${
+                        className={`flex items-center justify-between gap-1.5 rounded-lg border p-2.5 transition-colors ${
                           isPicked
                             ? "border-amber-500 bg-amber-500/15"
                             : "border-[#272C37] bg-[#1A1E27] hover:border-slate-500"
                         }`}
                       >
-                        <div className="text-xs font-semibold text-white truncate">
-                          {v.displayName}
-                        </div>
-                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                          {v.archetypeLabel}
-                        </div>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCloneId("");
+                            onSelectVoice(v);
+                          }}
+                          className="min-w-0 flex-1 text-right cursor-pointer"
+                        >
+                          <div className="text-xs font-semibold text-white truncate">
+                            {v.displayName}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {v.archetypeLabel}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewFeaturedVoice(v)}
+                          aria-label={`השמע את הקול של ${v.displayName}`}
+                          title="השמע דוגמת קול"
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                            isPreviewPlaying
+                              ? "border-sky-400 bg-sky-500/20 text-sky-300"
+                              : "border-[#272C37] bg-[#0F1115] text-sky-300 hover:border-sky-400/60"
+                          }`}
+                        >
+                          {isPreviewLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                          ) : isPreviewPlaying ? (
+                            <Square className="h-3 w-3" />
+                          ) : (
+                            <Volume2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -1023,13 +1768,18 @@ export default function VoiceoverStudio({
             ? speakerAVoice.id
             : libraryTarget === "B"
               ? speakerBVoice.id
-              : selectedVoice.id
+              : libraryTarget && typeof libraryTarget === "object"
+                ? getVoiceForWord(libraryTarget.wordIndex).id
+                : selectedVoice.id
         }
         onSelectVoice={(persona) => {
           if (libraryTarget === "A") {
             setSpeakerAVoice(persona);
           } else if (libraryTarget === "B") {
             setSpeakerBVoice(persona);
+          } else if (libraryTarget && typeof libraryTarget === "object") {
+            const idx = libraryTarget.wordIndex;
+            setWordVoiceOverrides((prev) => ({ ...prev, [idx]: persona }));
           } else {
             setSelectedCloneId("");
             onSelectVoice(persona);

@@ -1,12 +1,12 @@
 import {
   Copy,
   Download,
+  Music,
   PhoneOutgoing,
   Play,
   Plus,
   RotateCcw,
   Scissors,
-  Sliders,
   Square,
   Trash2,
   Upload,
@@ -14,12 +14,14 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { generateMelodyById, pickRandomMelodyNumber } from "../data/melodyCatalog";
 import {
   AudioAsset,
   TimelineClip,
   TimelineProject,
   TrackFX,
   TrackId,
+  VoiceEffectsConfig,
 } from "../types/studio";
 import {
   buildTrackFXChain,
@@ -32,7 +34,9 @@ import {
   formatTimecode,
   gainToDbString,
   getAudioContext,
+  renderMusicScoreToWav,
 } from "../utils/audioEngine";
+import AdvancedEffectsPanel from "./AdvancedEffectsPanel";
 
 interface AudioEditorDAWProps {
   project: TimelineProject;
@@ -234,7 +238,8 @@ export default function AudioEditorDAW({
     for (const clip of project.clips) {
       const buf = buffersMap.get(clip.assetId);
       if (!buf) continue;
-      const rate = Math.pow(2, clip.pitchSemitones / 12);
+      const trackPitch = project.tracks[clip.trackId]?.pitchSemitones ?? 0;
+      const rate = Math.pow(2, Math.max(-12, Math.min(12, clip.pitchSemitones + trackPitch)) / 12);
       const activeSourceLen = Math.max(0.05, clip.sourceDuration - clip.trimStart - clip.trimEnd);
       const clipPlayLen = activeSourceLen / rate;
       const clipEnd = clip.startTime + clipPlayLen;
@@ -779,6 +784,37 @@ export default function AudioEditorDAW({
                       <span>הוסף מהספרייה</span>
                     </button>
 
+                    {tm.id === "music" && (
+                      <button
+                        type="button"
+                        title="הוסף מנגינה אקראית ממעל 9,999,999,999 מנגינות"
+                        onClick={async () => {
+                          const id = pickRandomMelodyNumber();
+                          const meta = generateMelodyById(id);
+                          const rendered = await renderMusicScoreToWav(
+                            meta.score,
+                            Math.max(20, Math.ceil(totalDuration))
+                          );
+                          const newAsset: AudioAsset = {
+                            id: `daw-mel-${Date.now()}`,
+                            title: meta.title,
+                            type: "music",
+                            audioBase64: rendered.wavBase64,
+                            mimeType: "audio/wav",
+                            durationSec: rendered.durationSec,
+                            peaks: rendered.peaks,
+                            createdAt: Date.now(),
+                            subtitle: `${meta.styleLabel} · ${meta.bpm} BPM`,
+                          };
+                          await onAssetCreated(newAsset);
+                          handleAddAssetToTrack(newAsset, "music");
+                        }}
+                        className="inline-flex items-center justify-center rounded-md border border-sky-400/40 bg-sky-500/15 px-2 py-1.5 text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                      >
+                        <Music className="h-3 w-3" />
+                      </button>
+                    )}
+
                     <label
                       title="העלה קובץ מהמחשב לערוץ"
                       className="inline-flex items-center justify-center rounded-md border border-[#272C37] bg-[#1A1E27] px-2 py-1.5 text-slate-300 hover:text-white cursor-pointer"
@@ -874,7 +910,11 @@ export default function AudioEditorDAW({
 
                     {trackClips.map((clip) => {
                       const asset = assets.find((a) => a.id === clip.assetId);
-                      const rate = Math.pow(2, clip.pitchSemitones / 12);
+                      const trackPitch = project.tracks[clip.trackId]?.pitchSemitones ?? 0;
+                      const rate = Math.pow(
+                        2,
+                        Math.max(-12, Math.min(12, clip.pitchSemitones + trackPitch)) / 12
+                      );
                       const activeSourceLen = Math.max(
                         0.1,
                         clip.sourceDuration - clip.trimStart - clip.trimEnd
@@ -1097,144 +1137,56 @@ export default function AudioEditorDAW({
           )}
         </div>
 
-        {/* Pro FX Rack per Track */}
-        <div className="lg:col-span-6 rounded-xl border border-[#272C37] bg-[#161920] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sliders className="h-4 w-4 text-amber-400" />
-              <h3 className="text-sm font-bold text-white">ארון אפקטים לערוץ</h3>
-            </div>
-
-            <div className="flex items-center gap-1 rounded-lg border border-[#272C37] bg-[#0F1115] p-1">
-              {TRACK_META.map((tm) => (
-                <button
-                  key={tm.id}
-                  type="button"
-                  onClick={() => setActiveFxTrack(tm.id)}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
-                    activeFxTrack === tm.id
-                      ? "bg-amber-500 text-slate-950 font-bold"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {tm.id === "voice" ? "קריינות" : tm.id === "music" ? "מוזיקה 1" : "שכבה 2"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-3 space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-slate-300">בס עמוק</span>
-                <span className="font-mono text-amber-400 tabular-nums">
-                  {project.tracks[activeFxTrack].eqLowDb} dB
-                </span>
+        {/* Pro Advanced FX Rack per Track (Reverb, Delay, Pitch Shift, EQ, Compressor, Presets) */}
+        <div className="lg:col-span-6">
+          <AdvancedEffectsPanel
+            title="פאנל אפקטים מתקדם לערוץ (Reverb · Delay · Pitch Shift)"
+            compact
+            value={{
+              pitchSemitones: project.tracks[activeFxTrack].pitchSemitones ?? 0,
+              reverbMix: project.tracks[activeFxTrack].reverbMix,
+              reverbDecaySec: project.tracks[activeFxTrack].reverbDecaySec ?? 1.6,
+              delayMix: project.tracks[activeFxTrack].delayMix,
+              delayTimeSec: project.tracks[activeFxTrack].delayTimeSec ?? 0.28,
+              delayFeedback: project.tracks[activeFxTrack].delayFeedback ?? 0.28,
+              eqLowDb: project.tracks[activeFxTrack].eqLowDb,
+              eqMidDb: project.tracks[activeFxTrack].eqMidDb,
+              eqHighDb: project.tracks[activeFxTrack].eqHighDb,
+              compressorEnabled: project.tracks[activeFxTrack].compressorEnabled,
+            }}
+            onChange={(nextFx: VoiceEffectsConfig) =>
+              updateTrackFX(activeFxTrack, {
+                pitchSemitones: nextFx.pitchSemitones,
+                reverbMix: nextFx.reverbMix,
+                reverbDecaySec: nextFx.reverbDecaySec,
+                delayMix: nextFx.delayMix,
+                delayTimeSec: nextFx.delayTimeSec,
+                delayFeedback: nextFx.delayFeedback,
+                eqLowDb: nextFx.eqLowDb,
+                eqMidDb: nextFx.eqMidDb,
+                eqHighDb: nextFx.eqHighDb,
+                compressorEnabled: nextFx.compressorEnabled,
+              })
+            }
+            headerRight={
+              <div className="flex items-center gap-1 rounded-lg border border-[#272C37] bg-[#0F1115] p-0.5">
+                {TRACK_META.map((tm) => (
+                  <button
+                    key={tm.id}
+                    type="button"
+                    onClick={() => setActiveFxTrack(tm.id)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                      activeFxTrack === tm.id
+                        ? "bg-amber-500 text-slate-950 font-bold"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {tm.id === "voice" ? "קריינות" : tm.id === "music" ? "מוזיקה 1" : "שכבה 2"}
+                  </button>
+                ))}
               </div>
-              <input
-                type="range"
-                min={-12}
-                max={12}
-                step={1}
-                value={project.tracks[activeFxTrack].eqLowDb}
-                onChange={(e) => updateTrackFX(activeFxTrack, { eqLowDb: Number(e.target.value) })}
-                className="studio-slider w-full"
-              />
-            </div>
-
-            <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-3 space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-slate-300">נוכחות קול</span>
-                <span className="font-mono text-amber-400 tabular-nums">
-                  {project.tracks[activeFxTrack].eqMidDb} dB
-                </span>
-              </div>
-              <input
-                type="range"
-                min={-12}
-                max={12}
-                step={1}
-                value={project.tracks[activeFxTrack].eqMidDb}
-                onChange={(e) => updateTrackFX(activeFxTrack, { eqMidDb: Number(e.target.value) })}
-                className="studio-slider w-full"
-              />
-            </div>
-
-            <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-3 space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-slate-300">חדות ואוויר</span>
-                <span className="font-mono text-amber-400 tabular-nums">
-                  {project.tracks[activeFxTrack].eqHighDb} dB
-                </span>
-              </div>
-              <input
-                type="range"
-                min={-12}
-                max={12}
-                step={1}
-                value={project.tracks[activeFxTrack].eqHighDb}
-                onChange={(e) => updateTrackFX(activeFxTrack, { eqHighDb: Number(e.target.value) })}
-                className="studio-slider w-full"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-3 space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-slate-300">הדהוד אולפני</span>
-                <span className="font-mono text-sky-400 tabular-nums">
-                  {Math.round(project.tracks[activeFxTrack].reverbMix * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.75}
-                step={0.03}
-                value={project.tracks[activeFxTrack].reverbMix}
-                onChange={(e) => updateTrackFX(activeFxTrack, { reverbMix: Number(e.target.value) })}
-                className="studio-slider studio-slider-cyan w-full"
-              />
-            </div>
-
-            <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-3 space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-slate-300">אקו ודיליי</span>
-                <span className="font-mono text-sky-400 tabular-nums">
-                  {Math.round(project.tracks[activeFxTrack].delayMix * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.55}
-                step={0.03}
-                value={project.tracks[activeFxTrack].delayMix}
-                onChange={(e) => updateTrackFX(activeFxTrack, { delayMix: Number(e.target.value) })}
-                className="studio-slider studio-slider-cyan w-full"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                updateTrackFX(activeFxTrack, {
-                  compressorEnabled: !project.tracks[activeFxTrack].compressorEnabled,
-                })
-              }
-              className={`rounded-lg border p-3 text-right transition-colors cursor-pointer ${
-                project.tracks[activeFxTrack].compressorEnabled
-                  ? "border-amber-500/60 bg-amber-500/15"
-                  : "border-[#272C37] bg-[#0F1115]"
-              }`}
-            >
-              <div className="text-xs font-bold text-white">קומפרסור אולפני</div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                {project.tracks[activeFxTrack].compressorEnabled ? "פעיל · מייצב עוצמות" : "כבוי"}
-              </div>
-            </button>
-          </div>
+            }
+          />
         </div>
       </div>
 

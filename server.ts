@@ -449,6 +449,110 @@ app.post("/api/script/write", async (req, res) => {
   }
 });
 
+// 4b. Multi-Speaker AI Podcast Script Writer (2 to 6 speakers, male/female/mixed)
+app.post("/api/podcast/script", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({ error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+      return;
+    }
+
+    const { topic, tone, lineCount, speakers } = req.body as {
+      topic?: string;
+      tone?: string;
+      lineCount?: number;
+      speakers?: Array<{ name: string; gender: "male" | "female"; roleLabel?: string }>;
+    };
+
+    if (!topic || !topic.trim()) {
+      res.status(400).json({ error: "יש להזין נושא לפודקאסט." });
+      return;
+    }
+
+    const cleanSpeakers =
+      Array.isArray(speakers) && speakers.length >= 2
+        ? speakers.slice(0, 6)
+        : [
+            { name: "נועם", gender: "male" as const, roleLabel: "מנחה" },
+            { name: "מאיה", gender: "female" as const, roleLabel: "מגישת משנה" },
+          ];
+
+    const targetLines = Math.max(4, Math.min(20, Number(lineCount) || 10));
+    const speakersDescription = cleanSpeakers
+      .map(
+        (s, idx) =>
+          `דובר ${idx}: שם="${s.name}", מין=${s.gender === "female" ? "נקבה (אישה/בת)" : "זכר (גבר/בן)"}, תפקיד="${s.roleLabel || "משתתף"}"`
+      )
+      .join("\n");
+
+    const prompt = `כתוב תסריט פודקאסט טבעי, חי ומרתק בעברית על הנושא: "${topic.trim()}".
+טון וסגנון: ${tone || "שיחה טבעית, זורמת ומרתקת"}.
+מספר שורות מבוקש: ${targetLines} שורות קצרות עד בינוניות (1-2 משפטים בכל שורה).
+
+רשימת המשתתפים (הקפד לשתף את כולם בשיחה, ושים לב קפדני ללשון זכר/נקבה בעברית לפי המין של כל דובר!):
+${speakersDescription}
+
+הנחיות:
+- השתמש באינדקס הדובר (speakerIndex מ-0 עד ${cleanSpeakers.length - 1}).
+- אל תכתוב את שם הדובר בתוך שדה הטקסט עצמו — רק את מה שהדובר אומר בקול רם.
+- שלב בטבעיות מדי פעם תגיות הבעה כמו <laugh>, <breath>, |yeah| או |mhm| כדי שהשיחה תישמע אנושית ואמיתית.
+- החזר כותרת קצרה וקליטה לפרק בשדה title, ואת מערך השורות בשדה lines.`;
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              lines: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    speakerIndex: { type: "integer" },
+                    text: { type: "string" },
+                  },
+                  required: ["speakerIndex", "text"],
+                },
+              },
+            },
+            required: ["title", "lines"],
+          },
+        },
+      })
+    );
+
+    const parsed = JSON.parse((interaction.output_text ?? "{}").trim());
+    const lines = Array.isArray(parsed.lines)
+      ? parsed.lines.map(
+          (l: { speakerIndex?: number; text?: string }, idx: number) => ({
+            speakerIndex:
+              typeof l.speakerIndex === "number" &&
+              l.speakerIndex >= 0 &&
+              l.speakerIndex < cleanSpeakers.length
+                ? l.speakerIndex
+                : idx % cleanSpeakers.length,
+            text: String(l.text || "").trim(),
+          })
+        )
+      : [];
+
+    res.json({
+      title: String(parsed.title || topic.trim()),
+      lines: lines.filter((l: { text: string }) => l.text.length > 0),
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
 // 5. Unlimited AI Music Composition (Structured Score + Lyrics via gemini-4-hydrogen -> Client Synth WAV)
 app.post("/api/music/compose", async (req, res) => {
   try {

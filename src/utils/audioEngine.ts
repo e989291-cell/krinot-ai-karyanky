@@ -6,6 +6,7 @@ import {
   TimelineProject,
   TrackFX,
   TrackId,
+  VoiceEffectsConfig,
 } from "../types/studio";
 
 let sharedCtx: AudioContext | null = null;
@@ -220,6 +221,110 @@ export async function mixVoiceAndMusicToWav(options: {
   return { wavBlob, wavBase64, durationSec, peaks };
 }
 
+function findTrimmedBounds(buffer: AudioBuffer, threshold = 0.008): { startSec: number; endSec: number } {
+  const data = buffer.getChannelData(0);
+  const sr = buffer.sampleRate;
+  let first = 0;
+  let last = data.length - 1;
+
+  for (let i = 0; i < data.length; i++) {
+    if (Math.abs(data[i]) >= threshold) {
+      first = i;
+      break;
+    }
+  }
+  for (let i = data.length - 1; i >= first; i--) {
+    if (Math.abs(data[i]) >= threshold) {
+      last = i;
+      break;
+    }
+  }
+
+  // Keep natural 22ms lead-in and 48ms tail so consonants never clip
+  const leadSamples = Math.floor(sr * 0.022);
+  const tailSamples = Math.floor(sr * 0.048);
+  const startSample = Math.max(0, first - leadSamples);
+  const endSample = Math.min(data.length, last + tailSamples);
+
+  if (endSample <= startSample + Math.floor(sr * 0.04)) {
+    return { startSec: 0, endSec: buffer.duration };
+  }
+  return {
+    startSec: startSample / sr,
+    endSec: endSample / sr,
+  };
+}
+
+export async function stitchWordSegmentsToWav(
+  segments: Array<{ audioBase64: string; pitchSemitones?: number }>,
+  gapSec = 0.045
+): Promise<{ wavBlob: Blob; wavBase64: string; durationSec: number; peaks: number[] }> {
+  if (segments.length === 0) {
+    throw new Error("אין קטעי קול לחיבור.");
+  }
+
+  const decodedItems: Array<{
+    buffer: AudioBuffer;
+    startSec: number;
+    trimmedLen: number;
+    playbackRate: number;
+    outDuration: number;
+  }> = [];
+
+  for (const seg of segments) {
+    const buffer = await decodeBase64ToAudioBuffer(seg.audioBase64);
+    const { startSec, endSec } = findTrimmedBounds(buffer);
+    const trimmedLen = Math.max(0.05, endSec - startSec);
+    const pitch = Math.max(-3, Math.min(3, seg.pitchSemitones ?? 0));
+    const playbackRate = Math.pow(2, pitch / 12);
+    const outDuration = trimmedLen / playbackRate;
+    decodedItems.push({ buffer, startSec, trimmedLen, playbackRate, outDuration });
+  }
+
+  const clampedGap = Math.max(0, Math.min(0.35, gapSec));
+  let totalDur = 0.06;
+  for (let i = 0; i < decodedItems.length; i++) {
+    totalDur += decodedItems[i].outDuration;
+    if (i < decodedItems.length - 1) totalDur += clampedGap;
+  }
+  totalDur += 0.12;
+
+  const sampleRate = 44100;
+  const offline = new OfflineAudioContext(2, Math.ceil(totalDur * sampleRate), sampleRate);
+
+  const limiter = offline.createDynamicsCompressor();
+  limiter.threshold.value = -2;
+  limiter.ratio.value = 8;
+  limiter.connect(offline.destination);
+
+  let cursor = 0.04;
+  for (const item of decodedItems) {
+    const src = offline.createBufferSource();
+    src.buffer = item.buffer;
+    src.playbackRate.value = item.playbackRate;
+
+    const g = offline.createGain();
+    const fadeIn = Math.min(0.012, item.outDuration * 0.2);
+    const fadeOut = Math.min(0.018, item.outDuration * 0.25);
+
+    g.gain.setValueAtTime(0.001, cursor);
+    g.gain.linearRampToValueAtTime(1.0, cursor + fadeIn);
+    g.gain.setValueAtTime(1.0, Math.max(cursor + fadeIn, cursor + item.outDuration - fadeOut));
+    g.gain.linearRampToValueAtTime(0.001, cursor + item.outDuration);
+
+    src.connect(g);
+    g.connect(limiter);
+    src.start(cursor, item.startSec, item.trimmedLen);
+
+    cursor += item.outDuration + clampedGap;
+  }
+
+  const rendered = await offline.startRendering();
+  const peaks = extractWaveformPeaks(rendered, 120);
+  const { wavBlob, wavBase64, durationSec } = encodeAudioBufferToWav(rendered);
+  return { wavBlob, wavBase64, durationSec, peaks };
+}
+
 export function createImpulseResponse(
   ctx: BaseAudioContext,
   durationSec = 1.6,
@@ -373,10 +478,14 @@ export function buildTrackFXChain(
   // Dry path
   chainTail.connect(trackGain);
 
-  // Reverb wet path
+  // Reverb wet path (supports custom room size / decay duration)
   if (fx.reverbMix > 0.01) {
     const convolver = ctx.createConvolver();
-    convolver.buffer = impulseBuffer;
+    const decaySec = fx.reverbDecaySec;
+    convolver.buffer =
+      decaySec && Math.abs(decaySec - 1.5) > 0.15
+        ? createImpulseResponse(ctx, Math.max(0.35, Math.min(4.5, decaySec)), 2.4)
+        : impulseBuffer;
     const wetGain = ctx.createGain();
     wetGain.gain.value = fx.reverbMix;
     chainTail.connect(convolver);
@@ -384,12 +493,12 @@ export function buildTrackFXChain(
     wetGain.connect(trackGain);
   }
 
-  // Delay wet path
+  // Delay wet path (supports custom delay time & feedback repeats)
   if (fx.delayMix > 0.01) {
-    const delay = ctx.createDelay(1.0);
-    delay.delayTime.value = 0.28;
+    const delay = ctx.createDelay(1.5);
+    delay.delayTime.value = Math.max(0.05, Math.min(1.0, fx.delayTimeSec ?? 0.28));
     const feedback = ctx.createGain();
-    feedback.gain.value = 0.25;
+    feedback.gain.value = Math.max(0.02, Math.min(0.75, fx.delayFeedback ?? 0.25));
     const wetDelay = ctx.createGain();
     wetDelay.gain.value = fx.delayMix;
 
@@ -404,6 +513,116 @@ export function buildTrackFXChain(
   return { input, trackGain };
 }
 
+export async function processVoiceoverWithFxAndMusic(options: {
+  voiceBase64: string;
+  effects: VoiceEffectsConfig;
+  backgroundMusic?: {
+    musicBase64: string;
+    musicVolume: number;
+    voiceVolume: number;
+    autoDuck: boolean;
+    introSec?: number;
+    outroSec?: number;
+  };
+}): Promise<{ wavBlob: Blob; wavBase64: string; durationSec: number; peaks: number[] }> {
+  const { voiceBase64, effects, backgroundMusic } = options;
+  const voiceBuf = await decodeBase64ToAudioBuffer(voiceBase64);
+  const musicBuf = backgroundMusic
+    ? await decodeBase64ToAudioBuffer(backgroundMusic.musicBase64)
+    : null;
+
+  const pitchRate = Math.pow(2, Math.max(-12, Math.min(12, effects.pitchSemitones)) / 12);
+  const pitchedVoiceDur = voiceBuf.duration / pitchRate;
+
+  const introSec = backgroundMusic ? Math.max(0, Math.min(3, backgroundMusic.introSec ?? 0.6)) : 0.03;
+  const fxTailSec =
+    effects.reverbMix > 0.02 || effects.delayMix > 0.02
+      ? Math.min(3.5, Math.max(effects.reverbMix > 0.02 ? effects.reverbDecaySec * 0.75 : 0, effects.delayMix > 0.02 ? effects.delayTimeSec * 3 : 0))
+      : 0.12;
+  const outroSec = backgroundMusic
+    ? Math.max(fxTailSec, Math.min(4, backgroundMusic.outroSec ?? 1.4))
+    : fxTailSec;
+
+  const totalDur = Math.max(0.6, introSec + pitchedVoiceDur + outroSec);
+  const sampleRate = 44100;
+  const offline = new OfflineAudioContext(2, Math.ceil(totalDur * sampleRate), sampleRate);
+  const impulse = createImpulseResponse(
+    offline,
+    Math.max(0.4, Math.min(4.0, effects.reverbDecaySec)),
+    2.4
+  );
+
+  const limiter = offline.createDynamicsCompressor();
+  limiter.threshold.value = -1.5;
+  limiter.knee.value = 3;
+  limiter.ratio.value = 10;
+  limiter.connect(offline.destination);
+
+  const voiceFxChain = buildTrackFXChain(
+    offline,
+    {
+      volume: backgroundMusic ? backgroundMusic.voiceVolume : 1.0,
+      muted: false,
+      solo: false,
+      eqLowDb: effects.eqLowDb,
+      eqMidDb: effects.eqMidDb,
+      eqHighDb: effects.eqHighDb,
+      reverbMix: effects.reverbMix,
+      reverbDecaySec: effects.reverbDecaySec,
+      delayMix: effects.delayMix,
+      delayTimeSec: effects.delayTimeSec,
+      delayFeedback: effects.delayFeedback,
+      compressorEnabled: effects.compressorEnabled,
+    },
+    limiter,
+    impulse
+  );
+
+  const voiceSrc = offline.createBufferSource();
+  voiceSrc.buffer = voiceBuf;
+  voiceSrc.playbackRate.value = pitchRate;
+  voiceSrc.connect(voiceFxChain.input);
+  voiceSrc.start(introSec);
+
+  if (musicBuf && backgroundMusic) {
+    const musicSrc = offline.createBufferSource();
+    musicSrc.buffer = musicBuf;
+    musicSrc.loop = true;
+
+    const musicGain = offline.createGain();
+    const baseMusicVol = Math.max(0.02, Math.min(1.5, backgroundMusic.musicVolume));
+    const duckedVol = backgroundMusic.autoDuck
+      ? baseMusicVol * dbToGain(-10)
+      : baseMusicVol;
+
+    musicGain.gain.setValueAtTime(0.001, 0);
+    musicGain.gain.linearRampToValueAtTime(baseMusicVol, Math.min(0.35, introSec + 0.15));
+
+    if (backgroundMusic.autoDuck) {
+      const duckStart = Math.max(0.05, introSec - 0.08);
+      const duckEnd = introSec + pitchedVoiceDur;
+      musicGain.gain.setValueAtTime(baseMusicVol, duckStart);
+      musicGain.gain.linearRampToValueAtTime(duckedVol, introSec + 0.12);
+      musicGain.gain.setValueAtTime(duckedVol, duckEnd);
+      musicGain.gain.linearRampToValueAtTime(baseMusicVol, Math.min(totalDur - 0.15, duckEnd + 0.4));
+    }
+
+    const fadeStart = Math.max(introSec + pitchedVoiceDur * 0.5, totalDur - Math.min(1.0, outroSec));
+    musicGain.gain.setValueAtTime(backgroundMusic.autoDuck ? baseMusicVol : baseMusicVol, fadeStart);
+    musicGain.gain.linearRampToValueAtTime(0.0001, totalDur);
+
+    musicSrc.connect(musicGain);
+    musicGain.connect(limiter);
+    musicSrc.start(0);
+    musicSrc.stop(totalDur);
+  }
+
+  const rendered = await offline.startRendering();
+  const peaks = extractWaveformPeaks(rendered, 120);
+  const { wavBlob, wavBase64, durationSec } = encodeAudioBufferToWav(rendered);
+  return { wavBlob, wavBase64, durationSec, peaks };
+}
+
 export async function renderTimelineMixToWav(
   project: TimelineProject,
   assetsMap: Map<string, AudioAsset>,
@@ -411,12 +630,16 @@ export async function renderTimelineMixToWav(
 ): Promise<{ wavBlob: Blob; wavBase64: string; durationSec: number }> {
   let maxEnd = 0;
   for (const clip of project.clips) {
-    const rate = Math.pow(2, clip.pitchSemitones / 12);
+    const trackPitch = project.tracks[clip.trackId]?.pitchSemitones ?? 0;
+    const rate = Math.pow(2, Math.max(-12, Math.min(12, clip.pitchSemitones + trackPitch)) / 12);
     const activeLen = Math.max(0.05, (clip.sourceDuration - clip.trimStart - clip.trimEnd) / rate);
     maxEnd = Math.max(maxEnd, clip.startTime + activeLen);
   }
 
-  const durationSec = Math.max(1, maxEnd + 0.5);
+  const hasTailFx = Object.values(project.tracks).some(
+    (t) => !t.muted && (t.reverbMix > 0.02 || t.delayMix > 0.02)
+  );
+  const durationSec = Math.max(1, maxEnd + (hasTailFx ? 1.8 : 0.5));
   const sampleRate = 44100;
   const offline = new OfflineAudioContext(2, Math.ceil(durationSec * sampleRate), sampleRate);
   const impulse = createImpulseResponse(offline, 1.5, 2.5);
@@ -480,7 +703,8 @@ export async function renderTimelineMixToWav(
   for (const clip of project.clips) {
     const buf = buffersMap.get(clip.assetId);
     if (!buf) continue;
-    const rate = Math.pow(2, clip.pitchSemitones / 12);
+    const trackPitch = project.tracks[clip.trackId]?.pitchSemitones ?? 0;
+    const rate = Math.pow(2, Math.max(-12, Math.min(12, clip.pitchSemitones + trackPitch)) / 12);
     const activeSourceLen = Math.max(0.05, clip.sourceDuration - clip.trimStart - clip.trimEnd);
     const playLen = activeSourceLen / rate;
 
