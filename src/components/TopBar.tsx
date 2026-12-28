@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronDown,
+  ExternalLink,
   Gauge,
   KeyRound,
   Menu,
@@ -53,7 +54,6 @@ interface TopBarProps {
   isCheckingKeys: boolean;
   onRefreshKeysStatus: () => void;
   onChangeQuotaMultiplier: (next: number) => void;
-  onOpenApiKeyGuide: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: StudioTab; label: string }> = [
@@ -158,7 +158,6 @@ export default function TopBar({
   isCheckingKeys,
   onRefreshKeysStatus,
   onChangeQuotaMultiplier,
-  onOpenApiKeyGuide,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -347,17 +346,15 @@ export default function TopBar({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuotaOpen(false);
-                    onOpenApiKeyGuide();
-                  }}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg studio-accent-btn py-2 text-xs font-bold cursor-pointer"
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg studio-accent-btn py-2 px-3 text-xs font-bold whitespace-nowrap"
                 >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>פתח הדרכה וערוצי מפתחות API</span>
-                </button>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                  <span>הוסף מפתח API חדש</span>
+                </a>
               </div>
             )}
           </div>

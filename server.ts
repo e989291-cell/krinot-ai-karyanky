@@ -110,59 +110,23 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
 const app = express();
 app.use(express.json({ limit: "100mb" }));
 
-interface KeySlotStatus {
-  envName: string;
-  label: string;
-  configured: boolean;
-}
-
-function getSupportingKeyStatus(): {
-  supportingKeysCount: number;
-  maxAllowedMultiplier: number;
-  slots: KeySlotStatus[];
-  extraKeysCount: number;
-} {
+function countSupportingApiKeys(): number {
   const uniqueKeys = new Set<string>();
-  const isValidKey = (val: string | undefined): boolean => {
+  const addKey = (val: string | undefined) => {
     const cleaned = (val || "").trim();
-    return cleaned.length > 0 && !cleaned.startsWith("MY_GEMINI_API_KEY");
-  };
-  const addKey = (val: string | undefined): boolean => {
-    const cleaned = (val || "").trim();
-    if (isValidKey(cleaned)) {
+    if (cleaned.length > 0 && !cleaned.startsWith("MY_GEMINI_API_KEY")) {
       uniqueKeys.add(cleaned);
-      return true;
     }
-    return false;
   };
-
-  const slots: KeySlotStatus[] = [
-    {
-      envName: "GEMINI_API_KEY",
-      label: "מפתח ראשי (×1)",
-      configured: addKey(process.env.GEMINI_API_KEY),
-    },
-  ];
+  addKey(process.env.GEMINI_API_KEY);
   for (let i = 2; i <= 10; i++) {
-    const envName = `GEMINI_API_KEY_${i}`;
-    slots.push({
-      envName,
-      label: `מפתח נוסף #${i} (×${i})`,
-      configured: addKey(process.env[envName]),
-    });
+    addKey(process.env[`GEMINI_API_KEY_${i}`]);
   }
-
-  let extraKeysCount = 0;
   const extraList = (process.env.GEMINI_EXTRA_API_KEYS || "").split(/[\s,;]+/);
   for (const k of extraList) {
-    if (addKey(k)) {
-      extraKeysCount += 1;
-    }
+    addKey(k);
   }
-
-  const supportingKeysCount = uniqueKeys.size;
-  const maxAllowedMultiplier = Math.max(1, Math.min(10, supportingKeysCount || 1));
-  return { supportingKeysCount, maxAllowedMultiplier, slots, extraKeysCount };
+  return uniqueKeys.size;
 }
 
 // Health check
@@ -170,9 +134,11 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
 });
 
-// Server-side supporting API key status for strict quota expansion gating (never leaks key values)
+// Server-side supporting API key count for strict quota expansion gating (never leaks key values or slot names)
 app.get("/api/quota/keys-status", (_req, res) => {
-  res.json(getSupportingKeyStatus());
+  const supportingKeysCount = countSupportingApiKeys();
+  const maxAllowedMultiplier = Math.max(1, Math.min(10, supportingKeysCount || 1));
+  res.json({ supportingKeysCount, maxAllowedMultiplier });
 });
 
 // 1. Single-speaker TTS (Standard & Voice Design & Cloned Voice)

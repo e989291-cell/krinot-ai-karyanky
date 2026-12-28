@@ -1,5 +1,6 @@
 import {
   Check,
+  ExternalLink,
   Gauge,
   HardDrive,
   KeyRound,
@@ -49,7 +50,6 @@ interface UserSettingsModalProps {
   isCheckingKeys: boolean;
   onRefreshKeysStatus: () => void;
   onChangeQuotaMultiplier: (next: number) => void;
-  onOpenApiKeyGuide: () => void;
 }
 
 const STARTUP_TABS: Array<{ id: StudioTab; label: string }> = [
@@ -82,7 +82,6 @@ export default function UserSettingsModal({
   isCheckingKeys,
   onRefreshKeysStatus,
   onChangeQuotaMultiplier,
-  onOpenApiKeyGuide,
 }: UserSettingsModalProps) {
   const [isVoicePickerOpen, setIsVoicePickerOpen] = useState(false);
 
@@ -209,12 +208,18 @@ export default function UserSettingsModal({
                     מפתחות API פעילים: <span className="text-emerald-400">{supportingKeysCount}</span>{" "}
                     · תקרה: <span className="font-mono studio-accent-text">×{maxAllowedMultiplier}</span>
                   </p>
-                  <p className="text-[11px] text-slate-400">
-                    רוצה להגדיל את המכסה היומית? פתח את ההדרכה וסטטוס ערוצי המפתחות.
-                  </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg studio-accent-btn px-3 py-1.5 text-[11px] font-bold whitespace-nowrap"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>לינק ליצירת מפתח</span>
+                </a>
                 <button
                   type="button"
                   disabled={isCheckingKeys}
@@ -223,17 +228,6 @@ export default function UserSettingsModal({
                 >
                   <RefreshCw className={`h-3 w-3 ${isCheckingKeys ? "animate-spin" : ""}`} />
                   <span>רענן</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenApiKeyGuide();
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>הדרכת פתיחה ומפתחות</span>
                 </button>
               </div>
             </div>

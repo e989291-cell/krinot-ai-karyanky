@@ -38,6 +38,7 @@ import {
   renderMusicScoreToWav,
   stitchWordSegmentsToWav,
 } from "../utils/audioEngine";
+import MusicLoopLibraryPanel from "./MusicLoopLibraryPanel";
 import VoiceLibraryModal from "./VoiceLibraryModal";
 
 interface VoiceoverStudioProps {
@@ -1174,6 +1175,17 @@ export default function VoiceoverStudio({
 
                 {enableBgMusic && (
                   <div className="space-y-3 pt-2 border-t border-[#272C37]">
+                    {/* Pre-made Music Loops Library for quick one-click selection */}
+                    <MusicLoopLibraryPanel
+                      selectedMusicId={selectedMusicTrack?.id || ""}
+                      onSelectLoopAsset={async (loopAsset) => {
+                        stopPreview();
+                        await onAssetCreated(loopAsset);
+                        setSelectedMusicId(loopAsset.id);
+                        setEnableBgMusic(true);
+                      }}
+                    />
+
                     {/* Choose from Song Creator / Library OR Upload OR Open Song Creator */}
                     <div className="flex flex-wrap items-center gap-2">
                       <select
@@ -1184,12 +1196,16 @@ export default function VoiceoverStudio({
                       >
                         {musicTracks.length === 0 ? (
                           <option value="">
-                            אין עדיין שירים — צור למטה, העלה מהמחשב או פתח את יוצר השירים
+                            בחר לופ מוכן למעלה, צור למטה, העלה מהמחשב או פתח את יוצר השירים
                           </option>
                         ) : (
                           musicTracks.map((track) => (
                             <option key={track.id} value={track.id}>
-                              {track.type === "music" ? "🎵 [יוצר שירים] " : "📁 [קובץ] "}
+                              {track.id.startsWith("preset-loop-")
+                                ? "🔁 [לופ מוכן] "
+                                : track.type === "music"
+                                  ? "🎵 [יוצר שירים] "
+                                  : "📁 [קובץ] "}
                               {track.title} ({formatTimecode(track.durationSec)})
                             </option>
                           ))

@@ -761,7 +761,8 @@ function midiToFreq(midi: number): number {
 export async function renderMusicScoreToWav(
   score: MusicScore,
   durationSec = 28,
-  vocalBase64?: string
+  vocalBase64?: string,
+  seamlessLoop = false
 ): Promise<{ wavBlob: Blob; wavBase64: string; durationSec: number; peaks: number[] }> {
   const sampleRate = 44100;
   const offline = new OfflineAudioContext(2, Math.ceil(durationSec * sampleRate), sampleRate);
@@ -962,9 +963,17 @@ export async function renderMusicScoreToWav(
     }
   }
 
-  // Fade out ending smoothly
-  master.gain.setValueAtTime(0.88, Math.max(0, durationSec - 1.2));
-  master.gain.linearRampToValueAtTime(0.0001, durationSec);
+  if (!seamlessLoop) {
+    // Fade out ending smoothly
+    master.gain.setValueAtTime(0.88, Math.max(0, durationSec - 1.2));
+    master.gain.linearRampToValueAtTime(0.0001, durationSec);
+  } else {
+    // Tiny edge taper to prevent loop-seam clicks while keeping steady level
+    master.gain.setValueAtTime(0.001, 0);
+    master.gain.linearRampToValueAtTime(0.88, 0.012);
+    master.gain.setValueAtTime(0.88, Math.max(0.012, durationSec - 0.015));
+    master.gain.linearRampToValueAtTime(0.001, durationSec);
+  }
 
   const rendered = await offline.startRendering();
   const peaks = extractWaveformPeaks(rendered, 140);

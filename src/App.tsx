@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import AIHubStudio from "./components/AIHubStudio";
-import ApiKeyGuideModal, { ApiKeySlotStatus } from "./components/ApiKeyGuideModal";
 import AudioEditorDAW from "./components/AudioEditorDAW";
 import AudioQualityModal from "./components/AudioQualityModal";
 import MusicStudio from "./components/MusicStudio";
@@ -66,7 +65,6 @@ export default function App() {
   const [isTopVoicePickerOpen, setIsTopVoicePickerOpen] = useState(false);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [isApiKeyGuideOpen, setIsApiKeyGuideOpen] = useState(false);
   const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
   const [quotaUsage, setQuotaUsage] = useState<DailyQuotaUsage>(() => loadDailyUsage());
   const [projectName, setProjectName] = useState("פרויקט קרינקי");
@@ -126,8 +124,6 @@ export default function App() {
 
   const [supportingKeysCount, setSupportingKeysCount] = useState(1);
   const [maxAllowedMultiplier, setMaxAllowedMultiplier] = useState(1);
-  const [keySlots, setKeySlots] = useState<ApiKeySlotStatus[]>([]);
-  const [extraKeysCount, setExtraKeysCount] = useState(0);
   const [isCheckingKeys, setIsCheckingKeys] = useState(false);
 
   const refreshKeysStatus = useCallback(async () => {
@@ -140,10 +136,6 @@ export default function App() {
       const maxMult = Math.max(1, Math.min(10, Number(data.maxAllowedMultiplier) || 1));
       setSupportingKeysCount(count);
       setMaxAllowedMultiplier(maxMult);
-      if (Array.isArray(data.slots)) {
-        setKeySlots(data.slots);
-      }
-      setExtraKeysCount(Math.max(0, Number(data.extraKeysCount) || 0));
     } catch {
       // keep safe default of 1
     } finally {
@@ -552,11 +544,10 @@ export default function App() {
         supportingKeysCount={supportingKeysCount}
         isCheckingKeys={isCheckingKeys}
         onRefreshKeysStatus={refreshKeysStatus}
-        onOpenApiKeyGuide={() => setIsApiKeyGuideOpen(true)}
         onChangeQuotaMultiplier={(next) => {
           const clamped = Math.max(1, Math.min(next, maxAllowedMultiplier));
           if (next > maxAllowedMultiplier) {
-            setIsApiKeyGuideOpen(true);
+            showToast("להגדלת המכסה יש להוסיף מפתח API תומך נוסף.");
             return;
           }
           handleChangeUserSettings({ ...userSettings, quotaMultiplier: clamped });
@@ -753,28 +744,14 @@ export default function App() {
         supportingKeysCount={supportingKeysCount}
         isCheckingKeys={isCheckingKeys}
         onRefreshKeysStatus={refreshKeysStatus}
-        onOpenApiKeyGuide={() => setIsApiKeyGuideOpen(true)}
         onChangeQuotaMultiplier={(next) => {
           const clamped = Math.max(1, Math.min(next, maxAllowedMultiplier));
           if (next > maxAllowedMultiplier) {
-            setIsSettingsModalOpen(false);
-            setIsApiKeyGuideOpen(true);
+            showToast("להגדלת המכסה יש להוסיף מפתח API תומך נוסף.");
             return;
           }
           handleChangeUserSettings({ ...userSettings, quotaMultiplier: clamped });
         }}
-      />
-
-      {/* Unified API Key Creation Guide & Server Slot Status Modal */}
-      <ApiKeyGuideModal
-        isOpen={isApiKeyGuideOpen}
-        onClose={() => setIsApiKeyGuideOpen(false)}
-        supportingKeysCount={supportingKeysCount}
-        maxAllowedMultiplier={maxAllowedMultiplier}
-        slots={keySlots}
-        extraKeysCount={extraKeysCount}
-        isCheckingKeys={isCheckingKeys}
-        onRefreshKeysStatus={refreshKeysStatus}
       />
 
       {/* Global Top-Bar Voice Picker Modal (10,000 Male Voices) */}
