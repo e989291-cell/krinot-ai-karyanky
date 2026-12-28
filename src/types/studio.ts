@@ -6,6 +6,7 @@ export type StudioTab =
   | "stories"
   | "editor"
   | "narrators"
+  | "ai_hub"
   | "yemot";
 
 export type BaseGeminiVoice = "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr";

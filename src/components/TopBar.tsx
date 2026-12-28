@@ -1,12 +1,35 @@
-import { Check, ChevronDown, Menu, Mic2, Palette, RefreshCw, Settings, Sparkles, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Gauge,
+  KeyRound,
+  Menu,
+  Mic2,
+  Minus,
+  Palette,
+  Plus,
+  RefreshCw,
+  Settings,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   COLOR_FLOW_STAGES,
   ColorFlowSpeed,
+  DailyQuotaUsage,
+  QuotaKind,
   StudioTab,
   StudioThemeId,
   VoicePersona,
 } from "../types/studio";
+import {
+  BASE_DAILY_LIMITS,
+  getEffectiveLimit,
+  QUOTA_LABELS,
+} from "../utils/quotaManager";
+
+const QUOTA_ORDER: QuotaKind[] = ["voiceover", "podcast", "music", "story"];
 
 interface TopBarProps {
   activeTab: StudioTab;
@@ -23,6 +46,14 @@ interface TopBarProps {
   onChangeFlowSpeed: (speed: ColorFlowSpeed) => void;
   onSelectFlowStage: (index: number) => void;
   onNextFlowColor: () => void;
+  quotaUsage: DailyQuotaUsage;
+  quotaMultiplier: number;
+  maxAllowedMultiplier: number;
+  supportingKeysCount: number;
+  isCheckingKeys: boolean;
+  onRefreshKeysStatus: () => void;
+  onChangeQuotaMultiplier: (next: number) => void;
+  onOpenApiKeyGuide: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: StudioTab; label: string }> = [
@@ -33,6 +64,7 @@ const NAV_ITEMS: Array<{ id: StudioTab; label: string }> = [
   { id: "music", label: "יצירת שירים" },
   { id: "editor", label: "עורך אודיו" },
   { id: "narrators", label: "קריינים" },
+  { id: "ai_hub", label: "כלי AI" },
 ];
 
 export const STUDIO_THEMES: Array<{
@@ -119,26 +151,40 @@ export default function TopBar({
   onChangeFlowSpeed,
   onSelectFlowStage,
   onNextFlowColor,
+  quotaUsage,
+  quotaMultiplier,
+  maxAllowedMultiplier,
+  supportingKeysCount,
+  isCheckingKeys,
+  onRefreshKeysStatus,
+  onChangeQuotaMultiplier,
+  onOpenApiKeyGuide,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quotaOpen, setQuotaOpen] = useState(false);
   const paletteRef = useRef<HTMLDivElement | null>(null);
+  const quotaRef = useRef<HTMLDivElement | null>(null);
   const currentFlowStage = COLOR_FLOW_STAGES[flowStageIndex % COLOR_FLOW_STAGES.length];
+  const safeMultiplier = Math.max(1, Math.min(quotaMultiplier || 1, maxAllowedMultiplier));
 
   useEffect(() => {
-    if (!paletteOpen) return;
+    if (!paletteOpen && !quotaOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (paletteRef.current && !paletteRef.current.contains(e.target as Node)) {
+      if (paletteOpen && paletteRef.current && !paletteRef.current.contains(e.target as Node)) {
         setPaletteOpen(false);
+      }
+      if (quotaOpen && quotaRef.current && !quotaRef.current.contains(e.target as Node)) {
+        setQuotaOpen(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [paletteOpen]);
+  }, [paletteOpen, quotaOpen]);
 
   return (
     <header className="sticky top-0 z-40 studio-topbar backdrop-blur-xl">
-      <div className="mx-auto flex h-[70px] max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-[70px] max-w-[1440px] items-center justify-between gap-2 xl:gap-4 px-3 sm:px-5 lg:px-7">
         {/* Zone 1: Custom Microphone Logo with "קרינקי" underneath */}
         <button
           type="button"
@@ -150,7 +196,7 @@ export default function TopBar({
         </button>
 
         {/* Zone 2: Clean single-line Hebrew navigation links (includes Stories & Narrators) */}
-        <nav className="hidden lg:flex items-center gap-4 xl:gap-6" aria-label="ניווט ראשי">
+        <nav className="hidden lg:flex items-center gap-2.5 xl:gap-4" aria-label="ניווט ראשי">
           {NAV_ITEMS.map((item) => {
             const isActive =
               activeTab === item.id || (item.id === "narrators" && activeTab === "yemot");
@@ -159,7 +205,7 @@ export default function TopBar({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative py-5 text-[13px] xl:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-sm ${
+                className={`relative py-5 text-[12.5px] xl:text-[13.5px] font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-sm ${
                   isActive
                     ? "studio-accent-text font-bold"
                     : "text-slate-300 hover:text-white"
@@ -178,13 +224,152 @@ export default function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Color Theme Switcher + Settings Gear + Voice Picker + Mobile drawer toggle */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Quotas/API Popover + Color Flow Switcher + Settings Gear + Voice Picker */}
+        <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
+          {/* Top-bar Daily Quotas & API Keys Expansion Popover */}
+          <div className="relative" ref={quotaRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setQuotaOpen((v) => !v);
+                setPaletteOpen(false);
+              }}
+              title="מכסות יומיות ומפתחות API"
+              aria-label="מכסות יומיות ומפתחות API"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#272C37] bg-[#161920] px-2.5 text-xs font-semibold text-slate-200 hover:border-amber-400/60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Gauge className="h-4 w-4 text-emerald-400 shrink-0" />
+              <span className="hidden sm:inline">מכסות</span>
+              <span className="font-mono text-[10px] font-bold studio-accent-text tabular-nums">
+                ×{safeMultiplier}
+              </span>
+            </button>
+
+            {quotaOpen && (
+              <div
+                role="dialog"
+                aria-label="מכסות יומיות והסבר על מפתחות API"
+                className="absolute left-0 top-11 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-[#272C37] bg-[#161920] p-3.5 shadow-2xl space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Gauge className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>מכסות יומיות והרחבת API</span>
+                  </span>
+                  <div className="inline-flex items-center gap-1 rounded-md border border-[#272C37] bg-[#0F1115] px-1.5 py-0.5">
+                    <button
+                      type="button"
+                      disabled={safeMultiplier <= 1}
+                      onClick={() => onChangeQuotaMultiplier(Math.max(1, safeMultiplier - 1))}
+                      aria-label="הקטן מכסה"
+                      className="p-0.5 text-slate-300 hover:text-white disabled:opacity-35 cursor-pointer"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="font-mono text-[11px] font-bold studio-accent-text tabular-nums px-1">
+                      ×{safeMultiplier}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeMultiplier >= maxAllowedMultiplier}
+                      onClick={() => onChangeQuotaMultiplier(Math.min(maxAllowedMultiplier, safeMultiplier + 1))}
+                      aria-label="הגדל מכסה"
+                      title={
+                        safeMultiplier >= maxAllowedMultiplier
+                          ? "נדרש מפתח API נוסף כדי להגדיל את המכסה"
+                          : "הגדל מכסה"
+                      }
+                      className="p-0.5 text-slate-300 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Daily Counters */}
+                <div className="grid grid-cols-2 gap-2">
+                  {QUOTA_ORDER.map((kind) => {
+                    const limit = getEffectiveLimit(kind, safeMultiplier);
+                    const used = quotaUsage.counts[kind] || 0;
+                    const remaining = Math.max(0, limit - used);
+                    const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+                    return (
+                      <div
+                        key={kind}
+                        className="rounded-lg border border-[#272C37] bg-[#0F1115] p-2 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-white">{QUOTA_LABELS[kind]}</span>
+                          <span
+                            className={`font-mono font-bold tabular-nums ${
+                              remaining > 0 ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {remaining}/{limit}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#1A1E27] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${pct}%`,
+                              backgroundColor:
+                                remaining === 0 ? "#f43f5e" : "var(--studio-accent)",
+                            }}
+                          />
+                        </div>
+                        <p className="text-[10px] text-slate-400 tabular-nums">
+                          בסיס {BASE_DAILY_LIMITS[kind]} · נותר {remaining}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Server API Key Status */}
+                <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[11px] min-w-0">
+                    <KeyRound className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                    <span className="font-semibold text-slate-200 truncate">
+                      מפתחות API פעילים:{" "}
+                      <strong className="text-emerald-400">{supportingKeysCount}</strong>
+                      <span className="text-slate-400"> · תקרה ×{maxAllowedMultiplier}</span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isCheckingKeys}
+                    onClick={onRefreshKeysStatus}
+                    aria-label="רענן סטטוס מפתחות"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#272C37] bg-[#161920] text-slate-300 hover:text-white disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${isCheckingKeys ? "animate-spin" : ""}`} />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuotaOpen(false);
+                    onOpenApiKeyGuide();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg studio-accent-btn py-2 text-xs font-bold cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>פתח הדרכה וערוצי מפתחות API</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Live Flowing Color Switcher */}
           <div className="relative" ref={paletteRef}>
             <button
               type="button"
-              onClick={() => setPaletteOpen((v) => !v)}
+              onClick={() => {
+                setPaletteOpen((v) => !v);
+                setQuotaOpen(false);
+              }}
               title="זרימת צבעים וערכות נושא"
               aria-label="זרימת צבעים וערכות נושא"
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#272C37] bg-[#161920] px-2.5 text-xs font-semibold text-slate-200 hover:border-amber-400/60 transition-colors cursor-pointer whitespace-nowrap"

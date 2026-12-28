@@ -1,8 +1,10 @@
 import "dotenv/config";
 import express from "express";
+import http from "http";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, LiveServerMessage, Modality, Type } from "@google/genai";
+import { WebSocket, WebSocketServer } from "ws";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,6 +22,28 @@ const ai = new GoogleGenAI({
 
 // speechMetadata and speechConfig require v1beta on SDK >= 3.0.0
 const ttsAi = new GoogleGenAI({
+  apiKey,
+  apiVersion: "v1beta",
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  },
+});
+
+// Live API (BidiGenerateContent) requires v1beta on SDK >= 3.0.0
+const liveAi = new GoogleGenAI({
+  apiKey,
+  apiVersion: "v1beta",
+  httpOptions: {
+    headers: {
+      "User-Agent": "aistudio-build",
+    },
+  },
+});
+
+// Decisions API (gemini-decision-2) requires v1beta on SDK >= 3.2.0
+const decisionsAi = new GoogleGenAI({
   apiKey,
   apiVersion: "v1beta",
   httpOptions: {
@@ -86,9 +110,69 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
 const app = express();
 app.use(express.json({ limit: "100mb" }));
 
+interface KeySlotStatus {
+  envName: string;
+  label: string;
+  configured: boolean;
+}
+
+function getSupportingKeyStatus(): {
+  supportingKeysCount: number;
+  maxAllowedMultiplier: number;
+  slots: KeySlotStatus[];
+  extraKeysCount: number;
+} {
+  const uniqueKeys = new Set<string>();
+  const isValidKey = (val: string | undefined): boolean => {
+    const cleaned = (val || "").trim();
+    return cleaned.length > 0 && !cleaned.startsWith("MY_GEMINI_API_KEY");
+  };
+  const addKey = (val: string | undefined): boolean => {
+    const cleaned = (val || "").trim();
+    if (isValidKey(cleaned)) {
+      uniqueKeys.add(cleaned);
+      return true;
+    }
+    return false;
+  };
+
+  const slots: KeySlotStatus[] = [
+    {
+      envName: "GEMINI_API_KEY",
+      label: "מפתח ראשי (×1)",
+      configured: addKey(process.env.GEMINI_API_KEY),
+    },
+  ];
+  for (let i = 2; i <= 10; i++) {
+    const envName = `GEMINI_API_KEY_${i}`;
+    slots.push({
+      envName,
+      label: `מפתח נוסף #${i} (×${i})`,
+      configured: addKey(process.env[envName]),
+    });
+  }
+
+  let extraKeysCount = 0;
+  const extraList = (process.env.GEMINI_EXTRA_API_KEYS || "").split(/[\s,;]+/);
+  for (const k of extraList) {
+    if (addKey(k)) {
+      extraKeysCount += 1;
+    }
+  }
+
+  const supportingKeysCount = uniqueKeys.size;
+  const maxAllowedMultiplier = Math.max(1, Math.min(10, supportingKeysCount || 1));
+  return { supportingKeysCount, maxAllowedMultiplier, slots, extraKeysCount };
+}
+
 // Health check
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
+});
+
+// Server-side supporting API key status for strict quota expansion gating (never leaks key values)
+app.get("/api/quota/keys-status", (_req, res) => {
+  res.json(getSupportingKeyStatus());
 });
 
 // 1. Single-speaker TTS (Standard & Voice Design & Cloned Voice)
@@ -973,8 +1057,488 @@ app.post("/api/story/create", async (req, res) => {
   }
 });
 
+// 10. Multi-Turn Gemini Chatbot (gemini-helium / gemini-3.5-flash-lite — free-tier eligible)
+app.post("/api/chat", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({ error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+      return;
+    }
+
+    const { messages, systemInstruction, model } = req.body as {
+      messages?: Array<{ role: "user" | "assistant"; text: string }>;
+      systemInstruction?: string;
+      model?: string;
+    };
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      res.status(400).json({ error: "יש לשלוח הודעה אחת לפחות." });
+      return;
+    }
+
+    const safeModel = model === "gemini-3.5-flash-lite" ? "gemini-3.5-flash-lite" : "gemini-helium";
+    const safeSystem =
+      typeof systemInstruction === "string" && systemInstruction.trim()
+        ? systemInstruction.trim().slice(0, 1200)
+        : "אתה עוזר אולפן חכם ומועיל של קרינקי. ענה בעברית ברורה, תמציתית ומקצועית.";
+
+    // Replay multi-turn history statelessly with store: false
+    const inputBlocks = messages
+      .slice(-24)
+      .filter((m) => m && typeof m.text === "string" && m.text.trim())
+      .map((m) =>
+        m.role === "assistant"
+          ? { type: "model_output" as const, content: [{ type: "text" as const, text: m.text.trim() }] }
+          : { type: "user_input" as const, content: [{ type: "text" as const, text: m.text.trim() }] }
+      );
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: safeModel,
+        input: inputBlocks,
+        system_instruction: safeSystem,
+        store: false,
+      })
+    );
+
+    const reply = (interaction.output_text ?? "").trim();
+    if (!reply) {
+      res.status(502).json({ error: "לא התקבלה תשובה מהמודל." });
+      return;
+    }
+
+    res.json({ reply, model: safeModel });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// 11. Smart Semantic Search & Match (gemini-embedding-2 + cosine similarity)
+function cosineSimilarity(a: number[], b: number[]): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+app.post("/api/search/match", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({ error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+      return;
+    }
+
+    const { query, items } = req.body as {
+      query?: string;
+      items?: Array<{ id: string; title: string; text: string; kind?: string }>;
+    };
+
+    if (!query || !query.trim()) {
+      res.status(400).json({ error: "יש להזין מילת חיפוש או תיאור." });
+      return;
+    }
+
+    const safeItems = Array.isArray(items)
+      ? items
+          .slice(0, 40)
+          .filter((it) => it && typeof it.id === "string" && typeof it.text === "string" && it.text.trim())
+      : [];
+
+    if (safeItems.length === 0) {
+      res.json({ results: [] });
+      return;
+    }
+
+    const contents = [
+      query.trim(),
+      ...safeItems.map((it) => `${it.title || ""}\n${it.text}`.slice(0, 1000)),
+    ];
+
+    const result = await withRetry(() =>
+      ai.models.embedContent({
+        model: "gemini-embedding-2",
+        contents,
+      })
+    );
+
+    const embeddings = result.embeddings ?? [];
+    const queryVec = embeddings[0]?.values;
+    if (!Array.isArray(queryVec) || queryVec.length === 0) {
+      res.status(502).json({ error: "לא ניתן היה לחשב וקטורי חיפוש כרגע." });
+      return;
+    }
+
+    const scored = safeItems
+      .map((item, idx) => {
+        const vec = embeddings[idx + 1]?.values;
+        const score = Array.isArray(vec) && vec.length > 0 ? cosineSimilarity(queryVec, vec) : 0;
+        return {
+          id: item.id,
+          title: item.title,
+          kind: item.kind || "פריט",
+          snippet: item.text.slice(0, 140),
+          similarity: Math.max(0, Math.min(1, score)),
+          percent: Math.round(Math.max(0, Math.min(1, score)) * 100),
+        };
+      })
+      .sort((a, b) => b.similarity - a.similarity);
+
+    res.json({ results: scored });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// 12. Calibrated Sort, Score & Decide (gemini-decision-2 via Decisions API, v1beta)
+app.post("/api/decide", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({ error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+      return;
+    }
+
+    const { text } = req.body as { text?: string };
+    if (!text || !text.trim()) {
+      res.status(400).json({ error: "יש להזין טקסט או תסריט לבדיקה וניקוד." });
+      return;
+    }
+
+    const qualityCriteria = [
+      "לא ברור או דורש עריכה מלאה: חסרים פיסוק, זרימה או מסר ברור.",
+      "סביר אך דורש ליטוש: מובן בעיקרו אך אפשר לשפר את הקצב והניסוח.",
+      "טוב ומוכן להקראה: שפה טבעית, ברורה ונוחה לקריין.",
+      "מצוין ומקצועי לשידור: ניסוח חד, מרגש וקצבי ברמת אולפן.",
+    ];
+
+    const result = await withRetry(() =>
+      decisionsAi.decisions.create({
+        model: "gemini-decision-2",
+        input: text.trim().slice(0, 8000),
+        questions: {
+          broadcast_ready: {
+            type: "noul",
+            instructions: "Is this Hebrew script clearly written and ready to be recorded for broadcast or voiceover?",
+            criteria: {
+              true_description: "Well-formed, coherent, ready for voiceover narration.",
+              false_description: "Incomplete, garbled, too short, or unready for recording.",
+            },
+          },
+          has_cta: {
+            type: "noul",
+            instructions: "Does the text include a clear call to action (for example: call, click, visit, subscribe, press, or buy)?",
+            criteria: {
+              true_description: "Explicitly encourages the listener to take an action.",
+              false_description: "Informational, narrative, or conversational without an explicit call to action.",
+            },
+          },
+          category: {
+            type: "choice",
+            instructions: "Which audio studio category best matches this text?",
+            criteria: {
+              commercial: "Advertising, sales promotion, business announcement, or marketing.",
+              news: "News report, update, bulletin, or current events.",
+              podcast: "Conversational discussion, interview, or educational episode.",
+              story: "Creative story, fable, drama, or narrative reading.",
+              ivr: "Phone menu, greeting, hold message, or automated voice system.",
+              other: "Anything outside these categories.",
+            },
+          },
+          quality_score: {
+            type: "score",
+            instructions: "Rate the overall voiceover readiness, clarity, and vocal flow of this text.",
+            criteria: qualityCriteria,
+          },
+        },
+      })
+    );
+
+    if (!result.answers) {
+      res.status(400).json({
+        error: "הבדיקה נחסמה או לא החזירה תוצאות. נסה לנסח מחדש את הטקסט.",
+      });
+      return;
+    }
+
+    res.json({
+      answers: result.answers,
+      totalOutputTokens: result.usage?.total_output_tokens ?? 0,
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// Helper to safely send JSON over WebSocket
+function wsSend(ws: WebSocket, payload: Record<string, unknown>) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+async function attachLiveVoiceBridge(clientWs: WebSocket, url: URL) {
+  if (!process.env.GEMINI_API_KEY) {
+    wsSend(clientWs, { error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+    clientWs.close();
+    return;
+  }
+
+  const voice = normalizeVoiceName(url.searchParams.get("voice") || "Zephyr");
+  const systemInstruction =
+    (url.searchParams.get("system") || "").trim().slice(0, 600) ||
+    "אתה עוזר קולי חכם, ידידותי ומקצועי באולפן קרינקי. דבר בעברית טבעית, חמה ותמציתית.";
+
+  let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  try {
+    session = await liveAi.live.connect({
+      model: "gemini-4-live",
+      config: {
+        responseModalities: [Modality.AUDIO],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        systemInstruction,
+      },
+      callbacks: {
+        onopen: () => wsSend(clientWs, { status: "connected" }),
+        onmessage: (message: LiveServerMessage) => {
+          const content = message.serverContent;
+          if (content?.inputTranscription?.text) {
+            wsSend(clientWs, { inputTranscript: content.inputTranscription.text });
+          }
+          if (content?.outputTranscription?.text) {
+            wsSend(clientWs, { outputTranscript: content.outputTranscription.text });
+          }
+          for (const part of content?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              wsSend(clientWs, { audio: part.inlineData.data });
+            }
+          }
+          if (content?.interrupted) {
+            wsSend(clientWs, { interrupted: true });
+          }
+        },
+        onerror: (e: unknown) => {
+          wsSend(clientWs, { error: e instanceof Error ? e.message : "שגיאה בחיבור השיחה הקולית." });
+        },
+        onclose: () => {
+          wsSend(clientWs, { status: "closed" });
+        },
+      },
+    });
+  } catch (err) {
+    wsSend(clientWs, { error: formatApiError(err).message });
+    clientWs.close();
+    return;
+  }
+
+  clientWs.on("message", (data) => {
+    try {
+      const msg = JSON.parse(data.toString());
+      if (msg.audio && session) {
+        session.sendRealtimeInput({
+          audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" },
+        });
+      }
+      if (msg.text && session) {
+        session.sendRealtimeInput({ text: String(msg.text) });
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  });
+
+  clientWs.on("close", () => {
+    try {
+      session?.close();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+async function attachLiveTranslateBridge(clientWs: WebSocket, url: URL) {
+  if (!process.env.GEMINI_API_KEY) {
+    wsSend(clientWs, { error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+    clientWs.close();
+    return;
+  }
+
+  const targetLang = (url.searchParams.get("target") || "en").trim().slice(0, 12);
+  const voiceParam = url.searchParams.get("voice") || "";
+
+  let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  try {
+    session = await liveAi.live.connect({
+      model: "gemini-4-live-translate",
+      config: {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        translationConfig: {
+          targetLanguageCode: targetLang,
+          echoTargetLanguage: false,
+        },
+        ...(voiceParam && VALID_VOICES.has(voiceParam)
+          ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceParam } } } }
+          : {}),
+      },
+      callbacks: {
+        onopen: () => wsSend(clientWs, { status: "connected" }),
+        onmessage: (message: LiveServerMessage) => {
+          const content = message.serverContent;
+          if (content?.inputTranscription?.text) {
+            wsSend(clientWs, { inputTranscript: content.inputTranscription.text });
+          }
+          if (content?.outputTranscription?.text) {
+            wsSend(clientWs, { outputTranscript: content.outputTranscription.text });
+          }
+          for (const part of content?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              wsSend(clientWs, { audio: part.inlineData.data });
+            }
+          }
+        },
+        onerror: (e: unknown) => {
+          wsSend(clientWs, { error: e instanceof Error ? e.message : "שגיאה בתרגום החי." });
+        },
+        onclose: () => {
+          wsSend(clientWs, { status: "closed" });
+        },
+      },
+    });
+  } catch (err) {
+    wsSend(clientWs, { error: formatApiError(err).message });
+    clientWs.close();
+    return;
+  }
+
+  clientWs.on("message", (data) => {
+    try {
+      const msg = JSON.parse(data.toString());
+      if (msg.audio && session) {
+        session.sendRealtimeInput({
+          audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" },
+        });
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  });
+
+  clientWs.on("close", () => {
+    try {
+      session?.close();
+    } catch {
+      // ignore
+    }
+  });
+}
+
+async function attachLiveTranscribeBridge(clientWs: WebSocket, url: URL) {
+  if (!process.env.GEMINI_API_KEY) {
+    wsSend(clientWs, { error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+    clientWs.close();
+    return;
+  }
+
+  const lang = (url.searchParams.get("lang") || "").trim();
+  let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  try {
+    session = await liveAi.live.connect({
+      model: "gemini-3.5-transcribe-live",
+      config: {
+        responseModalities: [Modality.TEXT],
+        inputAudioTranscription: {
+          languageCodes: lang ? [lang] : [],
+        },
+      },
+      callbacks: {
+        onopen: () => wsSend(clientWs, { status: "connected" }),
+        onmessage: (message: LiveServerMessage) => {
+          const content = message.serverContent;
+          if (content?.interimInputTranscription?.text) {
+            wsSend(clientWs, { interimTranscript: content.interimInputTranscription.text });
+          }
+          if (content?.inputTranscription?.text) {
+            wsSend(clientWs, { transcript: content.inputTranscription.text });
+          }
+        },
+        onerror: (e: unknown) => {
+          wsSend(clientWs, { error: e instanceof Error ? e.message : "שגיאה בתמלול החי." });
+        },
+        onclose: () => {
+          wsSend(clientWs, { status: "closed" });
+        },
+      },
+    });
+  } catch (err) {
+    wsSend(clientWs, { error: formatApiError(err).message });
+    clientWs.close();
+    return;
+  }
+
+  clientWs.on("message", (data) => {
+    try {
+      const msg = JSON.parse(data.toString());
+      if (msg.audio && session) {
+        session.sendRealtimeInput({
+          audio: { data: msg.audio, mimeType: "audio/pcm;rate=16000" },
+        });
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  });
+
+  clientWs.on("close", () => {
+    try {
+      session?.close();
+    } catch {
+      // ignore
+    }
+  });
+}
+
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on("upgrade", (req, socket, head) => {
+    try {
+      const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+      const pathname = parsedUrl.pathname;
+      if (
+        pathname === "/ws/live" ||
+        pathname === "/ws/translate" ||
+        pathname === "/ws/transcribe"
+      ) {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          if (pathname === "/ws/live") {
+            void attachLiveVoiceBridge(ws, parsedUrl);
+          } else if (pathname === "/ws/translate") {
+            void attachLiveTranslateBridge(ws, parsedUrl);
+          } else {
+            void attachLiveTranscribeBridge(ws, parsedUrl);
+          }
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -991,7 +1555,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }

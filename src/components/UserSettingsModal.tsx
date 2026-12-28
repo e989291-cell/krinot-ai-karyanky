@@ -2,10 +2,12 @@ import {
   Check,
   Gauge,
   HardDrive,
+  KeyRound,
   Mic2,
   Palette,
   Plus,
   Minus,
+  RefreshCw,
   RotateCcw,
   Settings,
   Sliders,
@@ -41,6 +43,13 @@ interface UserSettingsModalProps {
   onToggleFavoriteVoice: (voiceId: string) => void;
   onOpenBackup: () => void;
   quotaUsage: DailyQuotaUsage;
+  effectiveQuotaMultiplier: number;
+  maxAllowedMultiplier: number;
+  supportingKeysCount: number;
+  isCheckingKeys: boolean;
+  onRefreshKeysStatus: () => void;
+  onChangeQuotaMultiplier: (next: number) => void;
+  onOpenApiKeyGuide: () => void;
 }
 
 const STARTUP_TABS: Array<{ id: StudioTab; label: string }> = [
@@ -51,6 +60,7 @@ const STARTUP_TABS: Array<{ id: StudioTab; label: string }> = [
   { id: "music", label: "יצירת שירים" },
   { id: "editor", label: "עורך אודיו" },
   { id: "clone", label: "שיבוט קול" },
+  { id: "ai_hub", label: "כלי AI" },
 ];
 
 const QUOTA_KINDS: QuotaKind[] = ["voiceover", "podcast", "music", "story"];
@@ -66,6 +76,13 @@ export default function UserSettingsModal({
   onToggleFavoriteVoice,
   onOpenBackup,
   quotaUsage,
+  effectiveQuotaMultiplier,
+  maxAllowedMultiplier,
+  supportingKeysCount,
+  isCheckingKeys,
+  onRefreshKeysStatus,
+  onChangeQuotaMultiplier,
+  onOpenApiKeyGuide,
 }: UserSettingsModalProps) {
   const [isVoicePickerOpen, setIsVoicePickerOpen] = useState(false);
 
@@ -75,7 +92,7 @@ export default function UserSettingsModal({
     onChangeSettings({ ...settings, [key]: value });
   };
 
-  const multiplier = Math.max(1, Math.min(10, settings.quotaMultiplier || 1));
+  const multiplier = Math.max(1, Math.min(effectiveQuotaMultiplier || 1, maxAllowedMultiplier));
 
   return (
     <div
@@ -124,7 +141,7 @@ export default function UserSettingsModal({
                 <button
                   type="button"
                   disabled={multiplier <= 1}
-                  onClick={() => update("quotaMultiplier", Math.max(1, multiplier - 1))}
+                  onClick={() => onChangeQuotaMultiplier(Math.max(1, multiplier - 1))}
                   aria-label="הקטן מכפיל מכסה"
                   className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#272C37] bg-[#161920] text-slate-200 disabled:opacity-35 cursor-pointer"
                 >
@@ -135,10 +152,15 @@ export default function UserSettingsModal({
                 </span>
                 <button
                   type="button"
-                  disabled={multiplier >= 10}
-                  onClick={() => update("quotaMultiplier", Math.min(10, multiplier + 1))}
+                  disabled={multiplier >= maxAllowedMultiplier}
+                  onClick={() => onChangeQuotaMultiplier(Math.min(maxAllowedMultiplier, multiplier + 1))}
                   aria-label="הגדל מכפיל מכסה"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#272C37] bg-[#161920] text-slate-200 disabled:opacity-35 cursor-pointer"
+                  title={
+                    multiplier >= maxAllowedMultiplier
+                      ? "נדרש מפתח API נוסף כדי להגדיל את המכסה"
+                      : "הגדל מכפיל מכסה"
+                  }
+                  className="inline-flex h-6 w-6 items-center justify-center rounded border border-[#272C37] bg-[#161920] text-slate-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Plus className="h-3 w-3" />
                 </button>
@@ -179,9 +201,42 @@ export default function UserSettingsModal({
               })}
             </div>
 
-            <p className="rounded-lg border border-[#272C37] bg-[#0F1115] px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
-              להגדלת המכסות היומיות ניתן להעלות את מכפיל הקיבולת למעלה (למשל ×2 הופך 5 ל־10 ו־20 ל־40, ×3 הופך 5 ל־15 וכן הלאה). ניהול מפתחות ה־API עצמם מתבצע באופן מאובטח דרך חלונית <strong>Settings &gt; Secrets</strong> של המערכת ולא בתוך טופס האפליקציה.
-            </p>
+            <div className="rounded-xl border border-[#272C37] bg-[#0F1115] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <KeyRound className="h-4 w-4 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">
+                    מפתחות API פעילים: <span className="text-emerald-400">{supportingKeysCount}</span>{" "}
+                    · תקרה: <span className="font-mono studio-accent-text">×{maxAllowedMultiplier}</span>
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    רוצה להגדיל את המכסה היומית? פתח את ההדרכה וסטטוס ערוצי המפתחות.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isCheckingKeys}
+                  onClick={onRefreshKeysStatus}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#272C37] bg-[#161920] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:text-white disabled:opacity-40 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3 w-3 ${isCheckingKeys ? "animate-spin" : ""}`} />
+                  <span>רענן</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenApiKeyGuide();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>הדרכת פתיחה ומפתחות</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Section 2: Default Narrator */}

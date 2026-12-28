@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import AIHubStudio from "./components/AIHubStudio";
+import ApiKeyGuideModal, { ApiKeySlotStatus } from "./components/ApiKeyGuideModal";
 import AudioEditorDAW from "./components/AudioEditorDAW";
 import AudioQualityModal from "./components/AudioQualityModal";
 import MusicStudio from "./components/MusicStudio";
@@ -64,6 +66,7 @@ export default function App() {
   const [isTopVoicePickerOpen, setIsTopVoicePickerOpen] = useState(false);
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [isApiKeyGuideOpen, setIsApiKeyGuideOpen] = useState(false);
   const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
   const [quotaUsage, setQuotaUsage] = useState<DailyQuotaUsage>(() => loadDailyUsage());
   const [projectName, setProjectName] = useState("פרויקט קרינקי");
@@ -121,16 +124,52 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [userSettings.colorFlowEnabled, userSettings.colorFlowSpeed]);
 
+  const [supportingKeysCount, setSupportingKeysCount] = useState(1);
+  const [maxAllowedMultiplier, setMaxAllowedMultiplier] = useState(1);
+  const [keySlots, setKeySlots] = useState<ApiKeySlotStatus[]>([]);
+  const [extraKeysCount, setExtraKeysCount] = useState(0);
+  const [isCheckingKeys, setIsCheckingKeys] = useState(false);
+
+  const refreshKeysStatus = useCallback(async () => {
+    setIsCheckingKeys(true);
+    try {
+      const res = await fetch("/api/quota/keys-status");
+      if (!res.ok) return;
+      const data = await res.json();
+      const count = Math.max(0, Number(data.supportingKeysCount) || 0);
+      const maxMult = Math.max(1, Math.min(10, Number(data.maxAllowedMultiplier) || 1));
+      setSupportingKeysCount(count);
+      setMaxAllowedMultiplier(maxMult);
+      if (Array.isArray(data.slots)) {
+        setKeySlots(data.slots);
+      }
+      setExtraKeysCount(Math.max(0, Number(data.extraKeysCount) || 0));
+    } catch {
+      // keep safe default of 1
+    } finally {
+      setIsCheckingKeys(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshKeysStatus();
+  }, [refreshKeysStatus]);
+
+  const effectiveQuotaMultiplier = Math.max(
+    1,
+    Math.min(userSettings.quotaMultiplier || 1, maxAllowedMultiplier)
+  );
+
   const handleConsumeQuota = useCallback(
     (kind: QuotaKind): boolean => {
-      if (!canConsumeQuota(quotaUsage, kind, userSettings.quotaMultiplier)) {
+      if (!canConsumeQuota(quotaUsage, kind, effectiveQuotaMultiplier)) {
         return false;
       }
       const next = incrementQuotaUsage(quotaUsage, kind);
       setQuotaUsage(next);
       return true;
     },
-    [quotaUsage, userSettings.quotaMultiplier]
+    [quotaUsage, effectiveQuotaMultiplier]
   );
 
   useEffect(() => {
@@ -507,6 +546,21 @@ export default function App() {
         }}
         onSelectFlowStage={(idx) => setFlowStageIndex(idx % COLOR_FLOW_STAGES.length)}
         onNextFlowColor={() => setFlowStageIndex((prev) => (prev + 1) % COLOR_FLOW_STAGES.length)}
+        quotaUsage={quotaUsage}
+        quotaMultiplier={effectiveQuotaMultiplier}
+        maxAllowedMultiplier={maxAllowedMultiplier}
+        supportingKeysCount={supportingKeysCount}
+        isCheckingKeys={isCheckingKeys}
+        onRefreshKeysStatus={refreshKeysStatus}
+        onOpenApiKeyGuide={() => setIsApiKeyGuideOpen(true)}
+        onChangeQuotaMultiplier={(next) => {
+          const clamped = Math.max(1, Math.min(next, maxAllowedMultiplier));
+          if (next > maxAllowedMultiplier) {
+            setIsApiKeyGuideOpen(true);
+            return;
+          }
+          handleChangeUserSettings({ ...userSettings, quotaMultiplier: clamped });
+        }}
       />
 
       <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
@@ -530,8 +584,8 @@ export default function App() {
                 onSendToYemot={handleSendToYemot}
                 onGoToClone={() => setActiveTab("clone")}
                 onGoToMusic={() => setActiveTab("music")}
-                remainingQuota={getRemainingQuota(quotaUsage, "voiceover", userSettings.quotaMultiplier)}
-                dailyLimit={getEffectiveLimit("voiceover", userSettings.quotaMultiplier)}
+                remainingQuota={getRemainingQuota(quotaUsage, "voiceover", effectiveQuotaMultiplier)}
+                dailyLimit={getEffectiveLimit("voiceover", effectiveQuotaMultiplier)}
                 onConsumeQuota={() => handleConsumeQuota("voiceover")}
                 onOpenBackup={() => setIsBackupModalOpen(true)}
               />
@@ -545,8 +599,8 @@ export default function App() {
                 onAssetCreated={handleAssetCreated}
                 onSendToEditor={handleSendToEditor}
                 onSendToYemot={handleSendToYemot}
-                remainingQuota={getRemainingQuota(quotaUsage, "podcast", userSettings.quotaMultiplier)}
-                dailyLimit={getEffectiveLimit("podcast", userSettings.quotaMultiplier)}
+                remainingQuota={getRemainingQuota(quotaUsage, "podcast", effectiveQuotaMultiplier)}
+                dailyLimit={getEffectiveLimit("podcast", effectiveQuotaMultiplier)}
                 onConsumeQuota={() => handleConsumeQuota("podcast")}
                 onOpenBackup={() => setIsBackupModalOpen(true)}
               />
@@ -563,8 +617,8 @@ export default function App() {
                 onAssetCreated={handleAssetCreated}
                 onSendToEditor={handleSendToEditor}
                 onSendToYemot={handleSendToYemot}
-                remainingQuota={getRemainingQuota(quotaUsage, "story", userSettings.quotaMultiplier)}
-                dailyLimit={getEffectiveLimit("story", userSettings.quotaMultiplier)}
+                remainingQuota={getRemainingQuota(quotaUsage, "story", effectiveQuotaMultiplier)}
+                dailyLimit={getEffectiveLimit("story", effectiveQuotaMultiplier)}
                 onConsumeQuota={() => handleConsumeQuota("story")}
                 onOpenBackup={() => setIsBackupModalOpen(true)}
               />
@@ -587,8 +641,8 @@ export default function App() {
                 onAssetCreated={handleAssetCreated}
                 onSendToEditor={handleSendToEditor}
                 onSendToYemot={handleSendToYemot}
-                remainingQuota={getRemainingQuota(quotaUsage, "music", userSettings.quotaMultiplier)}
-                dailyLimit={getEffectiveLimit("music", userSettings.quotaMultiplier)}
+                remainingQuota={getRemainingQuota(quotaUsage, "music", effectiveQuotaMultiplier)}
+                dailyLimit={getEffectiveLimit("music", effectiveQuotaMultiplier)}
                 onConsumeQuota={() => handleConsumeQuota("music")}
                 onOpenBackup={() => setIsBackupModalOpen(true)}
               />
@@ -632,6 +686,8 @@ export default function App() {
                 onOpenYemotUpload={() => setActiveTab("yemot")}
               />
             )}
+
+            {activeTab === "ai_hub" && <AIHubStudio assets={assets} />}
 
             {activeTab === "yemot" && (
               <YemotUploadStudio
@@ -692,6 +748,33 @@ export default function App() {
         onToggleFavoriteVoice={handleToggleFavoriteVoice}
         onOpenBackup={() => setIsBackupModalOpen(true)}
         quotaUsage={quotaUsage}
+        effectiveQuotaMultiplier={effectiveQuotaMultiplier}
+        maxAllowedMultiplier={maxAllowedMultiplier}
+        supportingKeysCount={supportingKeysCount}
+        isCheckingKeys={isCheckingKeys}
+        onRefreshKeysStatus={refreshKeysStatus}
+        onOpenApiKeyGuide={() => setIsApiKeyGuideOpen(true)}
+        onChangeQuotaMultiplier={(next) => {
+          const clamped = Math.max(1, Math.min(next, maxAllowedMultiplier));
+          if (next > maxAllowedMultiplier) {
+            setIsSettingsModalOpen(false);
+            setIsApiKeyGuideOpen(true);
+            return;
+          }
+          handleChangeUserSettings({ ...userSettings, quotaMultiplier: clamped });
+        }}
+      />
+
+      {/* Unified API Key Creation Guide & Server Slot Status Modal */}
+      <ApiKeyGuideModal
+        isOpen={isApiKeyGuideOpen}
+        onClose={() => setIsApiKeyGuideOpen(false)}
+        supportingKeysCount={supportingKeysCount}
+        maxAllowedMultiplier={maxAllowedMultiplier}
+        slots={keySlots}
+        extraKeysCount={extraKeysCount}
+        isCheckingKeys={isCheckingKeys}
+        onRefreshKeysStatus={refreshKeysStatus}
       />
 
       {/* Global Top-Bar Voice Picker Modal (10,000 Male Voices) */}
