@@ -2,6 +2,7 @@ import {
   AudioLines,
   BookOpen,
   Download,
+  HardDrive,
   Layers,
   Loader2,
   Mic2,
@@ -51,6 +52,10 @@ interface VoiceoverStudioProps {
   onSendToYemot: (asset: AudioAsset) => void;
   onGoToClone: () => void;
   onGoToMusic: () => void;
+  remainingQuota: number;
+  dailyLimit: number;
+  onConsumeQuota: () => boolean;
+  onOpenBackup: () => void;
 }
 
 interface DialogueLine {
@@ -157,6 +162,10 @@ export default function VoiceoverStudio({
   onSendToYemot,
   onGoToClone,
   onGoToMusic,
+  remainingQuota,
+  dailyLimit,
+  onConsumeQuota,
+  onOpenBackup,
 }: VoiceoverStudioProps) {
   const [mode, setMode] = useState<"single" | "dialogue">("single");
   const [selectedCloneId, setSelectedCloneId] = useState<string>("");
@@ -540,6 +549,10 @@ export default function VoiceoverStudio({
   };
 
   const handleGenerateVoiceover = async () => {
+    if (remainingQuota <= 0) {
+      setErrorMsg(`הגעת למכסה היומית של ${dailyLimit} קרייניות להיום. ניתן להגדיל את המכסה בהגדרות.`);
+      return;
+    }
     setErrorMsg(null);
     setGenerationProgress(null);
     setIsGenerating(true);
@@ -664,6 +677,7 @@ export default function VoiceoverStudio({
             subtitle: text.trim().slice(0, 70),
           };
 
+          onConsumeQuota();
           await onAssetCreated(asset);
           setLatestAsset(asset);
           playAsset(asset);
@@ -737,6 +751,7 @@ export default function VoiceoverStudio({
               : undefined,
           };
 
+          onConsumeQuota();
           await onAssetCreated(asset);
           setLatestAsset(asset);
           playAsset(asset);
@@ -782,6 +797,7 @@ export default function VoiceoverStudio({
           subtitle: `${cleanLines.length} שורות תסריט`,
         };
 
+        onConsumeQuota();
         await onAssetCreated(asset);
         setLatestAsset(asset);
         playAsset(asset);
@@ -1426,25 +1442,47 @@ export default function VoiceoverStudio({
             </div>
           )}
 
-          {/* Generate Action Button + Output Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={handleGenerateVoiceover}
-              disabled={isGenerating}
-              className="inline-flex items-center justify-center gap-2.5 rounded-lg bg-amber-500 px-6 py-3 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>
-                {isGenerating
-                  ? generationProgress || "מפיק קריינות באיכות אולפן..."
-                  : mode === "single"
-                    ? wordVoiceMode === "per_word"
-                      ? "צור קריינות (קול לכל מילה)"
-                      : "צור קריינות עכשיו"
-                    : "הפק דיאלוג דו-קולי"}
+          {/* Generate Action Button + Quota & Pre-Creation Backup */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleGenerateVoiceover}
+                disabled={isGenerating || remainingQuota <= 0}
+                className="inline-flex items-center justify-center gap-2.5 rounded-lg studio-accent-btn px-6 py-3 text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>
+                  {isGenerating
+                    ? generationProgress || "מפיק קריינות באיכות אולפן..."
+                    : remainingQuota <= 0
+                      ? "המכסה היומית נוצלה"
+                      : mode === "single"
+                        ? wordVoiceMode === "per_word"
+                          ? "צור קריינות (קול לכל מילה)"
+                          : "צור קריינות עכשיו"
+                        : "הפק דיאלוג דו-קולי"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenBackup}
+                title="שמור גיבוי מקומי לפני יצירה"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#272C37] bg-[#0F1115] px-3 py-3 text-xs font-semibold text-slate-200 hover:border-amber-400/60 cursor-pointer whitespace-nowrap"
+              >
+                <HardDrive className="h-3.5 w-3.5 studio-accent-text" />
+                <span>גיבוי</span>
+              </button>
+
+              <span
+                className={`text-xs font-mono font-bold tabular-nums ${
+                  remainingQuota > 0 ? "text-emerald-400" : "text-rose-400"
+                }`}
+              >
+                נותרו {remainingQuota}/{dailyLimit} להיום
               </span>
-            </button>
+            </div>
 
             {latestAsset && (
               <div className="flex flex-wrap items-center gap-2">

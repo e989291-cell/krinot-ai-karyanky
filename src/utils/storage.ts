@@ -57,6 +57,33 @@ export async function deleteAssetById(id: string): Promise<void> {
   });
 }
 
+export async function bulkSaveAssets(assets: AudioAsset[]): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("assets", "readwrite");
+    const store = tx.objectStore("assets");
+    for (const asset of assets) {
+      store.put(asset);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function replaceAllAssets(assets: AudioAsset[]): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("assets", "readwrite");
+    const store = tx.objectStore("assets");
+    store.clear();
+    for (const asset of assets) {
+      store.put(asset);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function getAllClones(): Promise<ClonedVoiceProfile[]> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
@@ -85,6 +112,33 @@ export async function deleteCloneById(id: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction("clones", "readwrite");
     tx.objectStore("clones").delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function bulkSaveClones(clones: ClonedVoiceProfile[]): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("clones", "readwrite");
+    const store = tx.objectStore("clones");
+    for (const clone of clones) {
+      store.put(clone);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function replaceAllClones(clones: ClonedVoiceProfile[]): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("clones", "readwrite");
+    const store = tx.objectStore("clones");
+    store.clear();
+    for (const clone of clones) {
+      store.put(clone);
+    }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -134,6 +188,7 @@ export const DEFAULT_PROJECT: TimelineProject = {
       eqLowDb: 1,
       eqMidDb: 2,
       eqHighDb: 2,
+      eq10: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       reverbMix: 0.08,
       delayMix: 0,
       compressorEnabled: true,
@@ -145,6 +200,7 @@ export const DEFAULT_PROJECT: TimelineProject = {
       eqLowDb: 0,
       eqMidDb: -1,
       eqHighDb: 0,
+      eq10: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       reverbMix: 0.12,
       delayMix: 0,
       compressorEnabled: false,
@@ -156,6 +212,7 @@ export const DEFAULT_PROJECT: TimelineProject = {
       eqLowDb: 0,
       eqMidDb: 0,
       eqHighDb: 0,
+      eq10: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       reverbMix: 0.15,
       delayMix: 0,
       compressorEnabled: false,

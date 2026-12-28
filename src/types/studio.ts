@@ -1,6 +1,103 @@
-export type StudioTab = "voiceover" | "podcast" | "clone" | "music" | "editor" | "yemot";
+export type StudioTab =
+  | "voiceover"
+  | "podcast"
+  | "clone"
+  | "music"
+  | "stories"
+  | "editor"
+  | "narrators"
+  | "yemot";
 
 export type BaseGeminiVoice = "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr";
+
+export type VoiceTierId = "basic" | "pro" | "studio" | "ultra";
+
+export type VoiceUseCaseId =
+  | "commercial"
+  | "news"
+  | "podcast"
+  | "story"
+  | "ivr"
+  | "dramatic"
+  | "youth";
+
+export type StudioThemeId =
+  | "royal-sapphire"
+  | "emerald-studio"
+  | "sunset-plum"
+  | "obsidian-gold"
+  | "sky-pearl"
+  | "sunset-light"
+  | "aurora-light";
+
+export const LIGHT_THEMES = new Set<StudioThemeId>([
+  "sky-pearl",
+  "sunset-light",
+  "aurora-light",
+]);
+
+export type QuotaKind = "voiceover" | "podcast" | "music" | "story";
+
+export interface DailyQuotaUsage {
+  date: string; // YYYY-MM-DD
+  counts: Record<QuotaKind, number>;
+}
+
+export type ColorFlowSpeed = "slow" | "normal" | "fast";
+
+export interface ColorFlowStage {
+  id: string;
+  label: string;
+  swatch: string;
+  secondary: string;
+}
+
+export const COLOR_FLOW_STAGES: ColorFlowStage[] = [
+  { id: "flow-purple", label: "סגול", swatch: "#7C3AED", secondary: "#C084FC" },
+  { id: "flow-emerald", label: "ירוק", swatch: "#10B981", secondary: "#6EE7B7" },
+  { id: "flow-sapphire", label: "כחול", swatch: "#2563EB", secondary: "#60A5FA" },
+  { id: "flow-amber", label: "כתום זהב", swatch: "#F59E0B", secondary: "#FCD34D" },
+  { id: "flow-rose", label: "ורוד", swatch: "#EC4899", secondary: "#F9A8D4" },
+  { id: "flow-teal", label: "טורקיז", swatch: "#06B6D4", secondary: "#67E8F9" },
+];
+
+export interface UserSettings {
+  defaultVoiceId: string;
+  defaultSpeed: number; // 0.6 to 1.8
+  defaultPitchSemitones: number; // -6 to +6
+  defaultStartupTab: StudioTab;
+  theme: StudioThemeId;
+  colorFlowEnabled: boolean;
+  colorFlowSpeed: ColorFlowSpeed;
+  autoEnhanceBeforeEditor: boolean;
+  defaultAutoDucking: boolean;
+  defaultMusicVolume: number; // 0.05 to 1.0
+  defaultExpressionIntensity: "subtle" | "balanced" | "expressive";
+  defaultExportProfile: "studio-wav" | "yemot-ivr";
+  showQuickTips: boolean;
+  quotaMultiplier: number; // 1 = 20/5/5/5, 2 = 40/10/10/10, etc.
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  defaultVoiceId: "deep-baritone-he-il-ivr-confident-adult",
+  defaultSpeed: 1.0,
+  defaultPitchSemitones: 0,
+  defaultStartupTab: "voiceover",
+  theme: "royal-sapphire",
+  colorFlowEnabled: true,
+  colorFlowSpeed: "normal",
+  autoEnhanceBeforeEditor: true,
+  defaultAutoDucking: true,
+  defaultMusicVolume: 0.28,
+  defaultExpressionIntensity: "balanced",
+  defaultExportProfile: "studio-wav",
+  showQuickTips: true,
+  quotaMultiplier: 1,
+};
+
+export const EQ10_FREQUENCIES = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
+export const EQ10_LABELS = ["31", "63", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"] as const;
+export const DEFAULT_EQ10: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 export interface VoicePersona {
   id: string;
@@ -18,6 +115,11 @@ export interface VoicePersona {
   ageLabel: string;
   paceId: string;
   paceLabel: string;
+  tierId: VoiceTierId;
+  tierLabel: string;
+  useCaseId: VoiceUseCaseId;
+  useCaseLabel: string;
+  bestForSummary: string;
   stylePrompt: string;
   pitchOffset: number;
 }
@@ -28,6 +130,8 @@ export interface VoiceFilterState {
   archetypeId: string;
   emotionId: string;
   ageId: string;
+  tierId: "all" | VoiceTierId;
+  useCaseId: "all" | VoiceUseCaseId;
   genderFilter: "all" | "male" | "female";
   onlyFavorites: boolean;
 }
@@ -57,6 +161,7 @@ export type AudioAssetType =
   | "cloned_voiceover"
   | "dialogue"
   | "music"
+  | "story"
   | "uploaded";
 
 export interface AudioAsset {
@@ -98,6 +203,7 @@ export interface TrackFX {
   eqLowDb: number; // -12 to +12
   eqMidDb: number; // -12 to +12
   eqHighDb: number; // -12 to +12
+  eq10?: number[]; // 10-band graphic EQ gains (-12 to +12 dB)
   reverbMix: number; // 0 to 0.85
   reverbDecaySec?: number; // 0.4 to 4.0
   delayMix: number; // 0 to 0.7

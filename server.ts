@@ -84,7 +84,7 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
 }
 
 const app = express();
-app.use(express.json({ limit: "35mb" }));
+app.use(express.json({ limit: "100mb" }));
 
 // Health check
 app.get("/api/health", (_req, res) => {
@@ -259,7 +259,7 @@ app.post("/api/tts/dialogue", async (req, res) => {
   }
 });
 
-// 3. 30-second Voice Cloning Acoustic Analysis (gemini-4-hydrogen)
+// 3. Unlimited-Length Voice Cloning Acoustic Analysis (gemini-4-hydrogen)
 app.post("/api/voice/clone", async (req, res) => {
   try {
     if (!process.env.GEMINI_API_KEY) {
@@ -290,7 +290,7 @@ app.post("/api/voice/clone", async (req, res) => {
               },
             },
             {
-              text: `Analyze this voice sample (up to 30 seconds) in forensic vocal detail so we can clone its speaking persona and acoustic signature for text-to-speech synthesis.
+              text: `Analyze this voice sample (any length, including multi-minute or full-length recordings) in forensic vocal detail so we can clone its speaking persona and acoustic signature for text-to-speech synthesis.
 Choose the closest base voice from ONLY these 5 options:
 - "Charon" (deep, warm, grounded male voice)
 - "Fenrir" (rich, energetic, textured male voice)
@@ -839,6 +839,137 @@ app.post("/api/yemot/upload", async (req, res) => {
     res.status(500).json({
       error: `לא ניתן היה להתחבר לשרת ימות המשיח: ${msg}`,
     });
+  }
+});
+
+// 8. Audio Transcription for DAW Word-Editing & Voice Replacement (gemini-3.5-transcribe via v1beta Interactions API)
+app.post("/api/audio/transcribe", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({ error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+      return;
+    }
+
+    const { audioBase64, mimeType } = req.body as {
+      audioBase64?: string;
+      mimeType?: string;
+    };
+
+    if (!audioBase64) {
+      res.status(400).json({ error: "לא התקבל קובץ אודיו לתמלול." });
+      return;
+    }
+
+    const cleanMime =
+      typeof mimeType === "string" && mimeType.startsWith("audio/")
+        ? mimeType
+        : "audio/wav";
+
+    const interaction = await withRetry(() =>
+      ttsAi.interactions.create({
+        model: "gemini-3.5-transcribe",
+        input: [
+          {
+            type: "audio",
+            data: audioBase64,
+            mime_type: cleanMime,
+          },
+          {
+            type: "text",
+            text: "Transcribe this audio accurately in its spoken language (primarily Hebrew if spoken in Hebrew). Return only the spoken words with natural punctuation, without headers or explanations.",
+          },
+        ],
+        store: false,
+      })
+    );
+
+    const text = (interaction.output_text ?? "").trim();
+    if (!text) {
+      res.status(502).json({
+        error: "לא זוהו מילים ברורות באודיו. ודא שההקלטה כוללת דיבור ברור ונסה שוב.",
+      });
+      return;
+    }
+
+    const words = text.split(/\s+/).filter(Boolean);
+    res.json({ text, words });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// 9. AI Hebrew Story Writer (up to 5/day base quota)
+app.post("/api/story/create", async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(400).json({ error: "חסר מפתח GEMINI_API_KEY בהגדרות Secrets." });
+      return;
+    }
+
+    const { topic, genre, targetWords } = req.body as {
+      topic?: string;
+      genre?: string;
+      targetWords?: number;
+    };
+
+    if (!topic || !topic.trim()) {
+      res.status(400).json({ error: "יש להזין נושא או רעיון לסיפור." });
+      return;
+    }
+
+    const wordsCount = Math.max(680, Math.min(1600, Number(targetWords) || 720));
+    const approxMinutes = Math.max(5, Math.round(wordsCount / 135));
+
+    const interaction = await withRetry(() =>
+      ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: `כתוב סיפור מקורי, ארוך, עשיר, מרתק וסוחף בעברית המותאם במיוחד להקראה קולית באולפן.
+נושא / רעיון: "${topic.trim()}"
+סגנון וז'אנר: ${genre || "סיפור מרגש ומעניין"}
+אורך חובה מינימלי: לפחות ${wordsCount} מילים (כ-${approxMinutes} דקות הקראה רציפה בקצב קריינות חם). אל תקצר ואל תסיים מוקדם!
+
+מבנה מומלץ לסיפור ארוך ומלא:
+1. פתיחה סוחפת והצגת הדמויות והעולם (כ-130 מילים)
+2. השתלשלות עלילה עשירה עם פרטים, דיאלוגים טבעיים ורגעי הפתעה (כ-260 מילים)
+3. שיא דרמטי או תגלית משמעותית (כ-180 מילים)
+4. התרה, מסר ופרידה חמה ומרגשת (כ-150 מילים לפחות)
+
+הנחיות:
+- כתוב בעברית טבעית, חיה וברורה להקראה עם פסקאות נפרדות ופיסוק נשימה מדויק.
+- שלב בעדינות מעט תגיות הבעה נתמכות בלבד כמו [warmly], [whispering], [dramatically] או <breath> כדי להחיות את הקריינות.
+- החזר JSON הכולל שדה title (כותרת קצרה ומסקרנת לסיפור) ושדה story (גוף הסיפור המלא מוכן להקראה, ללא כותרות פרקים טכניות או מספור).`,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              story: { type: "string" },
+            },
+            required: ["title", "story"],
+          },
+        },
+      })
+    );
+
+    const parsed = JSON.parse((interaction.output_text ?? "{}").trim());
+    const story = String(parsed.story || "").trim();
+    if (!story) {
+      res.status(502).json({ error: "לא הצלחנו ליצור סיפור כרגע. נסה שוב עם רעיון אחר." });
+      return;
+    }
+
+    res.json({
+      title: String(parsed.title || topic.trim().slice(0, 32)),
+      story,
+      wordCount: story.split(/\s+/).filter(Boolean).length,
+    });
+  } catch (err) {
+    const formatted = formatApiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 

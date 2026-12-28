@@ -1,21 +1,54 @@
-import { ChevronDown, Menu, Mic2, X } from "lucide-react";
-import { useState } from "react";
-import { StudioTab, VoicePersona } from "../types/studio";
+import { Check, ChevronDown, Menu, Mic2, Palette, RefreshCw, Settings, Sparkles, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  COLOR_FLOW_STAGES,
+  ColorFlowSpeed,
+  StudioTab,
+  StudioThemeId,
+  VoicePersona,
+} from "../types/studio";
 
 interface TopBarProps {
   activeTab: StudioTab;
   onSelectTab: (tab: StudioTab) => void;
   selectedVoice: VoicePersona;
   onOpenVoicePicker: () => void;
+  onOpenSettings: () => void;
+  theme: StudioThemeId;
+  onChangeTheme: (theme: StudioThemeId) => void;
+  colorFlowEnabled: boolean;
+  colorFlowSpeed: ColorFlowSpeed;
+  flowStageIndex: number;
+  onToggleColorFlow: (enabled: boolean) => void;
+  onChangeFlowSpeed: (speed: ColorFlowSpeed) => void;
+  onSelectFlowStage: (index: number) => void;
+  onNextFlowColor: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: StudioTab; label: string }> = [
   { id: "voiceover", label: "קריינות חכמה" },
   { id: "podcast", label: "פודקאסט" },
+  { id: "stories", label: "סיפורים" },
   { id: "clone", label: "שיבוט קול" },
   { id: "music", label: "יצירת שירים" },
   { id: "editor", label: "עורך אודיו" },
-  { id: "yemot", label: "ימות המשיח" },
+  { id: "narrators", label: "קריינים" },
+];
+
+export const STUDIO_THEMES: Array<{
+  id: StudioThemeId;
+  label: string;
+  mode: "dark" | "light";
+  swatch: string;
+  secondary: string;
+}> = [
+  { id: "royal-sapphire", label: "ספיר כחול אולפן", mode: "dark", swatch: "#122647", secondary: "#38BDF8" },
+  { id: "emerald-studio", label: "אמרלד ירוק מאסטר", mode: "dark", swatch: "#0E332D", secondary: "#34D399" },
+  { id: "sunset-plum", label: "שקיעה סגולה-ורודה", mode: "dark", swatch: "#2B1847", secondary: "#F472B6" },
+  { id: "obsidian-gold", label: "זהב ואופסידיאן", mode: "dark", swatch: "#141926", secondary: "#F59E0B" },
+  { id: "sky-pearl", label: "תכלת פנינה (בהיר)", mode: "light", swatch: "#EBF4FF", secondary: "#0284C7" },
+  { id: "sunset-light", label: "שקיעה חמה (בהיר)", mode: "light", swatch: "#FFF4EC", secondary: "#EA580C" },
+  { id: "aurora-light", label: "לבנדר אורורה (בהיר)", mode: "light", swatch: "#F2EFFF", secondary: "#7C3AED" },
 ];
 
 function KrinyMicrophoneLogo() {
@@ -30,46 +63,41 @@ function KrinyMicrophoneLogo() {
         aria-hidden="true"
         className="shrink-0"
       >
-        {/* Subtle studio sound waves */}
         <path
           d="M5.5 13.5C4.2 15.3 4.2 18.7 5.5 20.5"
-          stroke="#38BDF8"
+          stroke="var(--studio-secondary)"
           strokeWidth="1.8"
           strokeLinecap="round"
-          opacity="0.75"
+          opacity="0.9"
         />
         <path
           d="M30.5 13.5C31.8 15.3 31.8 18.7 30.5 20.5"
-          stroke="#38BDF8"
+          stroke="var(--studio-secondary)"
           strokeWidth="1.8"
           strokeLinecap="round"
-          opacity="0.75"
+          opacity="0.9"
         />
-        {/* Studio condenser capsule */}
         <rect
           x="12.5"
           y="4"
           width="11"
           height="17"
           rx="5.5"
-          fill="#F59E0B"
+          fill="var(--studio-accent)"
         />
-        {/* Grille lines */}
-        <line x1="15" y1="9" x2="21" y2="9" stroke="#0F1115" strokeWidth="1.5" strokeLinecap="round" />
-        <line x1="15" y1="12.5" x2="21" y2="12.5" stroke="#0F1115" strokeWidth="1.5" strokeLinecap="round" />
-        <line x1="15" y1="16" x2="21" y2="16" stroke="#0F1115" strokeWidth="1.5" strokeLinecap="round" />
-        {/* Shock-mount cradle */}
+        <line x1="15" y1="9" x2="21" y2="9" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
+        <line x1="15" y1="12.5" x2="21" y2="12.5" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
+        <line x1="15" y1="16" x2="21" y2="16" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" opacity="0.8" />
         <path
           d="M9 16.5C9 21.4706 13.0294 25.5 18 25.5C22.9706 25.5 27 21.4706 27 16.5"
-          stroke="#E2E8F0"
+          stroke="var(--studio-text)"
           strokeWidth="2.1"
           strokeLinecap="round"
         />
-        {/* Stand stem & base */}
-        <line x1="18" y1="25.5" x2="18" y2="31" stroke="#E2E8F0" strokeWidth="2.1" strokeLinecap="round" />
-        <line x1="12.5" y1="31.5" x2="23.5" y2="31.5" stroke="#F59E0B" strokeWidth="2.2" strokeLinecap="round" />
+        <line x1="18" y1="25.5" x2="18" y2="31" stroke="var(--studio-text)" strokeWidth="2.1" strokeLinecap="round" />
+        <line x1="12.5" y1="31.5" x2="23.5" y2="31.5" stroke="var(--studio-accent)" strokeWidth="2.2" strokeLinecap="round" />
       </svg>
-      <span className="font-display text-[15px] font-bold tracking-tight text-[#F8FAFC] mt-0.5 whitespace-nowrap">
+      <span className="font-display text-[15px] font-bold tracking-tight text-white mt-0.5 whitespace-nowrap">
         קרינקי
       </span>
     </div>
@@ -81,34 +109,59 @@ export default function TopBar({
   onSelectTab,
   selectedVoice,
   onOpenVoicePicker,
+  onOpenSettings,
+  theme,
+  onChangeTheme,
+  colorFlowEnabled,
+  colorFlowSpeed,
+  flowStageIndex,
+  onToggleColorFlow,
+  onChangeFlowSpeed,
+  onSelectFlowStage,
+  onNextFlowColor,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
+  const currentFlowStage = COLOR_FLOW_STAGES[flowStageIndex % COLOR_FLOW_STAGES.length];
+
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (paletteRef.current && !paletteRef.current.contains(e.target as Node)) {
+        setPaletteOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [paletteOpen]);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#272C37] bg-[#13161D]/95 backdrop-blur-md">
-      <div className="mx-auto flex h-[68px] max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-40 studio-topbar backdrop-blur-xl">
+      <div className="mx-auto flex h-[70px] max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
         {/* Zone 1: Custom Microphone Logo with "קרינקי" underneath */}
         <button
           type="button"
           onClick={() => onSelectTab("voiceover")}
           aria-label="קרינקי — דף הבית"
-          className="shrink-0 cursor-pointer rounded-lg px-2 py-1 transition-transform duration-150 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+          className="shrink-0 cursor-pointer rounded-lg px-2 py-1 transition-transform duration-150 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
         >
           <KrinyMicrophoneLogo />
         </button>
 
-        {/* Zone 2: 6 clean single-line Hebrew navigation links */}
-        <nav className="hidden md:flex items-center gap-5 lg:gap-6" aria-label="ניווט ראשי">
+        {/* Zone 2: Clean single-line Hebrew navigation links (includes Stories & Narrators) */}
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-6" aria-label="ניווט ראשי">
           {NAV_ITEMS.map((item) => {
-            const isActive = activeTab === item.id;
+            const isActive =
+              activeTab === item.id || (item.id === "narrators" && activeTab === "yemot");
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative py-5 text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm ${
+                className={`relative py-5 text-[13px] xl:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-sm ${
                   isActive
-                    ? "text-amber-400"
+                    ? "studio-accent-text font-bold"
                     : "text-slate-300 hover:text-white"
                 }`}
               >
@@ -116,7 +169,8 @@ export default function TopBar({
                 {isActive && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-0 bottom-0 h-0.5 bg-amber-400 rounded-full"
+                    className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full"
+                    style={{ backgroundColor: "var(--studio-accent)" }}
                   />
                 )}
               </button>
@@ -124,16 +178,184 @@ export default function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Voice Picker in Top Menu (10,000 Male Voices) + Mobile drawer toggle */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Color Theme Switcher + Settings Gear + Voice Picker + Mobile drawer toggle */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Live Flowing Color Switcher */}
+          <div className="relative" ref={paletteRef}>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen((v) => !v)}
+              title="זרימת צבעים וערכות נושא"
+              aria-label="זרימת צבעים וערכות נושא"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#272C37] bg-[#161920] px-2.5 text-xs font-semibold text-slate-200 hover:border-amber-400/60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {colorFlowEnabled ? (
+                <span
+                  className="h-3 w-3 rounded-full border border-white/50 shadow-sm transition-colors duration-700"
+                  style={{ backgroundColor: currentFlowStage.swatch }}
+                />
+              ) : (
+                <Palette className="h-4 w-4 studio-accent-text" />
+              )}
+              <span className="hidden sm:inline">
+                {colorFlowEnabled ? `זרימה: ${currentFlowStage.label}` : "צבעים"}
+              </span>
+            </button>
+
+            {paletteOpen && (
+              <div
+                role="menu"
+                aria-label="זרימת צבעים ובחירת ערכת צבעים"
+                className="absolute left-0 top-11 z-50 w-72 rounded-xl border border-[#272C37] bg-[#161920] p-3 shadow-2xl space-y-3"
+              >
+                {/* Flowing Color Cycle Header */}
+                <div className="rounded-lg border border-[#272C37] bg-[#0F1115] p-2.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                      <Sparkles className="h-3.5 w-3.5 studio-accent-text" />
+                      <span>זרימת צבעים יורדת</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onToggleColorFlow(!colorFlowEnabled)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                        colorFlowEnabled
+                          ? "studio-accent-btn"
+                          : "border border-[#272C37] bg-[#161920] text-slate-300"
+                      }`}
+                    >
+                      {colorFlowEnabled ? "פעיל" : "כבוי"}
+                    </button>
+                  </div>
+
+                  {/* Color Sequence Chips */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {COLOR_FLOW_STAGES.map((stage, idx) => {
+                      const active = colorFlowEnabled && idx === flowStageIndex % COLOR_FLOW_STAGES.length;
+                      return (
+                        <button
+                          key={stage.id}
+                          type="button"
+                          onClick={() => {
+                            if (!colorFlowEnabled) onToggleColorFlow(true);
+                            onSelectFlowStage(idx);
+                          }}
+                          className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] cursor-pointer transition-all ${
+                            active
+                              ? "border-white/70 bg-[#1A1E27] text-white font-bold"
+                              : "border-[#272C37] bg-[#161920] text-slate-300 hover:text-white"
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: stage.swatch }}
+                          />
+                          <span className="truncate">{stage.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {colorFlowEnabled && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#272C37]">
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            { id: "slow", label: "איטי" },
+                            { id: "normal", label: "רגיל" },
+                            { id: "fast", label: "מהיר" },
+                          ] as const
+                        ).map((spd) => (
+                          <button
+                            key={spd.id}
+                            type="button"
+                            onClick={() => onChangeFlowSpeed(spd.id)}
+                            className={`rounded px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                              colorFlowSpeed === spd.id
+                                ? "studio-accent-btn font-bold"
+                                : "text-slate-400 hover:text-white"
+                            }`}
+                          >
+                            {spd.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={onNextFlowColor}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#272C37] bg-[#161920] px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:text-white cursor-pointer"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>הצבע הבא</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Static Themes List */}
+                <div className="space-y-1">
+                  <p className="px-2 py-0.5 text-[11px] font-bold text-slate-400">
+                    או בחר צבע קבוע:
+                  </p>
+                  <div className="max-h-48 overflow-y-auto space-y-1">
+                    {STUDIO_THEMES.map((t) => {
+                      const active = !colorFlowEnabled && theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            onChangeTheme(t.id);
+                            setPaletteOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[#1A1E27] text-white font-bold border border-[#272C37]"
+                              : "text-slate-300 hover:bg-[#1A1E27]"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="flex items-center -space-x-1 space-x-reverse">
+                              <span
+                                className="h-3.5 w-3.5 rounded-full border border-white/30"
+                                style={{ backgroundColor: t.swatch }}
+                              />
+                              <span
+                                className="h-3.5 w-3.5 rounded-full border border-white/30"
+                                style={{ backgroundColor: t.secondary }}
+                              />
+                            </span>
+                            <span>{t.label}</span>
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 studio-accent-text" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="הגדרות אישיות ומכסות"
+            aria-label="הגדרות אישיות"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#272C37] bg-[#161920] text-slate-200 hover:border-amber-400/60 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+
           <button
             type="button"
             onClick={onOpenVoicePicker}
-            className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            className="inline-flex items-center gap-1.5 rounded-lg studio-accent-btn px-3 py-2 text-xs sm:text-sm font-bold transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <Mic2 className="h-4 w-4 shrink-0" />
-            <span className="max-w-[140px] sm:max-w-[190px] truncate">
-              בחר קול: {selectedVoice.displayName}
+            <span className="max-w-[110px] sm:max-w-[150px] truncate">
+              {selectedVoice.displayName}
             </span>
             <ChevronDown className="h-4 w-4 shrink-0" />
           </button>
@@ -142,18 +364,21 @@ export default function TopBar({
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label={mobileMenuOpen ? "סגור תפריט" : "פתח תפריט"}
-            className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#272C37] bg-[#161920] text-slate-200 hover:bg-[#1E232D] cursor-pointer"
+            className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#272C37] bg-[#161920] text-slate-200 cursor-pointer"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
         </div>
       </div>
 
-      {/* Mobile Navigation Drawer */}
+      {colorFlowEnabled && <div className="studio-flow-bar" aria-hidden="true" />}
+
+      {/* Mobile / Tablet Navigation Drawer */}
       {mobileMenuOpen && (
-        <nav className="md:hidden border-t border-[#272C37] bg-[#13161D] px-4 py-3 space-y-1">
+        <nav className="lg:hidden border-t border-[#272C37] bg-[#161920] px-4 py-3 space-y-1">
           {NAV_ITEMS.map((item) => {
-            const isActive = activeTab === item.id;
+            const isActive =
+              activeTab === item.id || (item.id === "narrators" && activeTab === "yemot");
             return (
               <button
                 key={item.id}
@@ -164,14 +389,27 @@ export default function TopBar({
                 }}
                 className={`block w-full text-right rounded-lg px-4 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
                   isActive
-                    ? "bg-[#1E232D] text-amber-400"
-                    : "text-slate-300 hover:bg-[#1A1E27] hover:text-white"
+                    ? "bg-[#1A1E27] studio-accent-text font-bold"
+                    : "text-slate-300 hover:bg-[#1A1E27]"
                 }`}
               >
                 {item.label}
               </button>
             );
           })}
+          <div className="mt-2 border-t border-[#272C37] pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSettings();
+                setMobileMenuOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-4 py-2.5 text-right text-sm font-semibold text-white hover:bg-[#1A1E27] cursor-pointer"
+            >
+              <Settings className="h-4 w-4 shrink-0 studio-accent-text" />
+              <span>הגדרות ומכסות יומיות</span>
+            </button>
+          </div>
         </nav>
       )}
     </header>

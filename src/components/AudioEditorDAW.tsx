@@ -1,6 +1,7 @@
 import {
   Copy,
   Download,
+  HardDrive,
   Music,
   PhoneOutgoing,
   Play,
@@ -17,11 +18,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { generateMelodyById, pickRandomMelodyNumber } from "../data/melodyCatalog";
 import {
   AudioAsset,
+  DEFAULT_EQ10,
   TimelineClip,
   TimelineProject,
   TrackFX,
   TrackId,
   VoiceEffectsConfig,
+  VoicePersona,
 } from "../types/studio";
 import {
   buildTrackFXChain,
@@ -37,14 +40,23 @@ import {
   renderMusicScoreToWav,
 } from "../utils/audioEngine";
 import AdvancedEffectsPanel from "./AdvancedEffectsPanel";
+import AudioWordEditorPanel from "./AudioWordEditorPanel";
+import GraphicEq10Panel from "./GraphicEq10Panel";
 
 interface AudioEditorDAWProps {
   project: TimelineProject;
   onChangeProject: (next: TimelineProject) => void;
   assets: AudioAsset[];
   onAssetCreated: (asset: AudioAsset) => Promise<void>;
+  onInsertAssetToTimeline: (asset: AudioAsset, trackId: TrackId) => void;
+  defaultVoice: VoicePersona;
+  defaultSpeed: number;
+  defaultPitch: number;
+  favoriteVoiceIds: Set<string>;
+  onToggleFavoriteVoice: (voiceId: string) => void;
   onExportMix: () => void;
   onSendMixToYemot: () => void;
+  onOpenBackup: () => void;
   isExporting: boolean;
 }
 
@@ -79,8 +91,15 @@ export default function AudioEditorDAW({
   onChangeProject,
   assets,
   onAssetCreated,
+  onInsertAssetToTimeline,
+  defaultVoice,
+  defaultSpeed,
+  defaultPitch,
+  favoriteVoiceIds,
+  onToggleFavoriteVoice,
   onExportMix,
   onSendMixToYemot,
+  onOpenBackup,
   isExporting,
 }: AudioEditorDAWProps) {
   const [buffersMap, setBuffersMap] = useState<Map<string, AudioBuffer>>(new Map());
@@ -532,6 +551,15 @@ export default function AudioEditorDAW({
 
           <button
             type="button"
+            onClick={onOpenBackup}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#272C37] bg-[#1D212B] px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-amber-500/50 hover:text-amber-300 transition-colors cursor-pointer"
+          >
+            <HardDrive className="h-3.5 w-3.5 text-amber-400" />
+            <span>שמור / טען פרויקט</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onSendMixToYemot}
             disabled={isExporting || project.clips.length === 0}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40 cursor-pointer"
@@ -551,6 +579,20 @@ export default function AudioEditorDAW({
           </button>
         </div>
       </div>
+
+      {/* Audio-to-Words Transcription, Word Editing & Voice/Speed Replacement Panel */}
+      <AudioWordEditorPanel
+        assets={assets}
+        defaultVoice={defaultVoice}
+        defaultSpeed={defaultSpeed}
+        defaultPitch={defaultPitch}
+        favoriteVoiceIds={favoriteVoiceIds}
+        onToggleFavoriteVoice={onToggleFavoriteVoice}
+        onCreateAndInsertAsset={async (asset) => {
+          await onAssetCreated(asset);
+          onInsertAssetToTimeline(asset, "voice");
+        }}
+      />
 
       {/* Voice vs Music Volume Balance + Auto-Ducking Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1189,6 +1231,14 @@ export default function AudioEditorDAW({
           />
         </div>
       </div>
+
+      {/* 10-Band Advanced Graphic EQ per Track */}
+      <GraphicEq10Panel
+        activeTrack={activeFxTrack}
+        onSelectTrack={setActiveFxTrack}
+        values={project.tracks[activeFxTrack].eq10 ?? DEFAULT_EQ10}
+        onChangeValues={(nextEq10) => updateTrackFX(activeFxTrack, { eq10: nextEq10 })}
+      />
 
       {/* Asset Picker Modal for Adding to Any Layer */}
       {pickerTrack && (

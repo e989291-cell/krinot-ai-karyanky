@@ -461,6 +461,24 @@ export function buildTrackFXChain(
   lowEq.connect(midEq);
   midEq.connect(highEq);
 
+  // 10-Band Graphic EQ (per-track ISO octave peaking filter bank)
+  const EQ10_FREQS = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  if (Array.isArray(fx.eq10) && fx.eq10.length > 0) {
+    for (let i = 0; i < EQ10_FREQS.length; i++) {
+      const gainDb = Math.max(-12, Math.min(12, Number(fx.eq10[i]) || 0));
+      if (Math.abs(gainDb) < 0.05) continue;
+      const band = ctx.createBiquadFilter();
+      band.type = i === 0 ? "lowshelf" : i === EQ10_FREQS.length - 1 ? "highshelf" : "peaking";
+      band.frequency.value = EQ10_FREQS[i];
+      if (band.type === "peaking") {
+        band.Q.value = 1.4;
+      }
+      band.gain.value = gainDb;
+      chainTail.connect(band);
+      chainTail = band;
+    }
+  }
+
   if (fx.compressorEnabled) {
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -18;
@@ -953,3 +971,47 @@ export async function renderMusicScoreToWav(
   const { wavBlob, wavBase64 } = encodeAudioBufferToWav(rendered);
   return { wavBlob, wavBase64, durationSec: rendered.duration, peaks };
 }
+
+/**
+ * Re-renders a base64 audio clip with baked-in reading speed (0.6..1.8) and optional pitch shift (-6..+6 semitones).
+ * Note: For natural speech speed adjustment in-browser, playbackRate scales tempo directly while keeping crisp WAV output.
+ */
+export async function renderSpeedAndPitchToWav(
+  audioBase64: string,
+  speed: number,
+  pitchSemitones = 0
+): Promise<{ wavBlob: Blob; wavBase64: string; durationSec: number; peaks: number[] }> {
+  const sourceBuffer = await decodeBase64ToAudioBuffer(audioBase64);
+  const clampedSpeed = Math.max(0.6, Math.min(1.8, speed || 1));
+  const clampedPitch = Math.max(-6, Math.min(6, pitchSemitones || 0));
+
+  if (Math.abs(clampedSpeed - 1) < 0.02 && Math.abs(clampedPitch) < 0.1) {
+    const peaks = extractWaveformPeaks(sourceBuffer, 120);
+    const { wavBlob, wavBase64 } = encodeAudioBufferToWav(sourceBuffer);
+    return { wavBlob, wavBase64, durationSec: sourceBuffer.duration, peaks };
+  }
+
+  const playbackRate = Math.max(0.5, Math.min(2.2, clampedSpeed));
+  const outDuration = Math.max(0.2, sourceBuffer.duration / playbackRate + 0.06);
+  const sampleRate = sourceBuffer.sampleRate;
+  const offline = new OfflineAudioContext(
+    Math.min(2, sourceBuffer.numberOfChannels),
+    Math.ceil(outDuration * sampleRate),
+    sampleRate
+  );
+
+  const src = offline.createBufferSource();
+  src.buffer = sourceBuffer;
+  src.playbackRate.value = playbackRate;
+  if (Math.abs(clampedPitch) >= 0.1) {
+    src.detune.value = clampedPitch * 100;
+  }
+  src.connect(offline.destination);
+  src.start(0);
+
+  const rendered = await offline.startRendering();
+  const peaks = extractWaveformPeaks(rendered, 120);
+  const { wavBlob, wavBase64 } = encodeAudioBufferToWav(rendered);
+  return { wavBlob, wavBase64, durationSec: rendered.duration, peaks };
+}
+

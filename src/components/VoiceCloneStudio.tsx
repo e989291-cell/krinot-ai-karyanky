@@ -30,7 +30,70 @@ interface VoiceCloneStudioProps {
   onSendToYemot: (asset: AudioAsset) => void;
 }
 
-const MAX_SAMPLE_SECONDS = 30;
+// No duration cap: supports audio files of any length (seconds to hours)
+async function buildCloneAnalysisWav(
+  buffer: AudioBuffer,
+  startSec: number,
+  endSec: number
+): Promise<{ wavBase64: string; totalDurationSec: number; wasCondensed: boolean }> {
+  const safeStart = Math.max(0, Math.min(startSec, buffer.duration));
+  const safeEnd = Math.max(safeStart + 0.2, Math.min(endSec, buffer.duration));
+  const totalDurationSec = safeEnd - safeStart;
+  const targetRate = 16000;
+  // Compact payload limit (~240s @ 16kHz mono 16-bit PCM ≈ 7.6MB raw / ~10MB base64)
+  // For longer recordings, evenly sample across the ENTIRE file so every part informs the clone.
+  const MAX_ANALYSIS_SEC = 240;
+  const srcRate = buffer.sampleRate;
+  const numCh = buffer.numberOfChannels;
+
+  const mixSample = (idx: number): number => {
+    let sum = 0;
+    for (let ch = 0; ch < numCh; ch++) {
+      sum += buffer.getChannelData(ch)[idx] || 0;
+    }
+    return sum / numCh;
+  };
+
+  let outFrames: number;
+  let monoData: Float32Array;
+  let wasCondensed = false;
+
+  if (totalDurationSec <= MAX_ANALYSIS_SEC) {
+    outFrames = Math.max(1, Math.floor(totalDurationSec * targetRate));
+    monoData = new Float32Array(outFrames);
+    const ratio = srcRate / targetRate;
+    const baseOffset = Math.floor(safeStart * srcRate);
+    for (let i = 0; i < outFrames; i++) {
+      const sIdx = Math.min(buffer.length - 1, baseOffset + Math.floor(i * ratio));
+      monoData[i] = mixSample(sIdx);
+    }
+  } else {
+    wasCondensed = true;
+    const numSlices = 8;
+    const sliceSec = MAX_ANALYSIS_SEC / numSlices;
+    const sliceFrames = Math.floor(sliceSec * targetRate);
+    outFrames = sliceFrames * numSlices;
+    monoData = new Float32Array(outFrames);
+    const ratio = srcRate / targetRate;
+    const usableSpan = Math.max(0, totalDurationSec - sliceSec);
+
+    for (let s = 0; s < numSlices; s++) {
+      const sliceStartSec = safeStart + (usableSpan * s) / Math.max(1, numSlices - 1);
+      const baseOffset = Math.floor(sliceStartSec * srcRate);
+      const dstOffset = s * sliceFrames;
+      for (let i = 0; i < sliceFrames; i++) {
+        const sIdx = Math.min(buffer.length - 1, baseOffset + Math.floor(i * ratio));
+        monoData[dstOffset + i] = mixSample(sIdx);
+      }
+    }
+  }
+
+  const ctx = getAudioContext();
+  const compactBuf = ctx.createBuffer(1, monoData.length, targetRate);
+  compactBuf.getChannelData(0).set(monoData);
+  const encoded = encodeAudioBufferToWav(compactBuf);
+  return { wavBase64: encoded.wavBase64, totalDurationSec, wasCondensed };
+}
 
 export default function VoiceCloneStudio({
   clones,
@@ -40,12 +103,12 @@ export default function VoiceCloneStudio({
   onSendToEditor,
   onSendToYemot,
 }: VoiceCloneStudioProps) {
-  // Step 1: 30s sample upload or built-in demo sample (zero microphone permission requests)
+  // Step 1: Unlimited-length sample upload or built-in demo sample (zero microphone permission requests)
   const [sampleBuffer, setSampleBuffer] = useState<AudioBuffer | null>(null);
   const [samplePeaks, setSamplePeaks] = useState<number[]>([]);
   const [sampleFileName, setSampleFileName] = useState<string>("");
   const [windowStartSec, setWindowStartSec] = useState<number>(0);
-  const [windowEndSec, setWindowEndSec] = useState<number>(30);
+  const [windowEndSec, setWindowEndSec] = useState<number>(0);
   const [profileName, setProfileName] = useState<string>("הקול המשובט שלי");
   const [loadingDemoId, setLoadingDemoId] = useState<string | null>(null);
 
@@ -90,7 +153,7 @@ export default function VoiceCloneStudio({
     setSamplePeaks(peaks);
     setSampleFileName(label);
     setWindowStartSec(0);
-    setWindowEndSec(Math.min(MAX_SAMPLE_SECONDS, buffer.duration));
+    setWindowEndSec(buffer.duration);
   };
 
   const handleFileUpload = async (file: File | undefined) => {
@@ -159,8 +222,8 @@ export default function VoiceCloneStudio({
     setIsCloning(true);
 
     try {
-      const clampedEnd = Math.min(sampleBuffer.duration, windowStartSec + MAX_SAMPLE_SECONDS);
-      const { wavBase64, durationSec } = encodeAudioBufferToWav(
+      const clampedEnd = Math.min(sampleBuffer.duration, Math.max(windowStartSec + 0.5, windowEndSec));
+      const { wavBase64, totalDurationSec } = await buildCloneAnalysisWav(
         sampleBuffer,
         windowStartSec,
         clampedEnd
@@ -183,7 +246,7 @@ export default function VoiceCloneStudio({
         id: `clone-${Date.now()}`,
         name: data.profileName,
         createdAt: Date.now(),
-        sampleDurationSec: durationSec,
+        sampleDurationSec: totalDurationSec,
         sampleAudioBase64: wavBase64,
         sampleMimeType: "audio/wav",
         recommendedVoiceName: data.recommendedVoiceName,
@@ -322,30 +385,30 @@ export default function VoiceCloneStudio({
   };
 
   const sampleWindowLength = sampleBuffer
-    ? Math.min(MAX_SAMPLE_SECONDS, windowEndSec - windowStartSec)
+    ? Math.max(0, windowEndSec - windowStartSec)
     : 0;
 
   return (
     <div className="space-y-6">
       <div className="border-b border-[#272C37] pb-5">
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-          שיבוט קול מדגימת 30 שניות
+          שיבוט קול — ללא הגבלת אורך קובץ
         </h1>
         <p className="mt-1 text-sm text-slate-400">
-          העלה קובץ אודיו מהמחשב או טען אחת מדוגמאות הקול המוכנות — ללא צורך בהרשאת מיקרופון
+          העלה קובץ אודיו בכל אורך (גם הקלטות של דקות רבות או שעות) או טען דוגמה מוכנה — ללא צורך בהרשאת מיקרופון
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Right Column (6 cols): Upload 30s sample or Pick Demo & Create Clone */}
+        {/* Right Column (6 cols): Upload unlimited sample or Pick Demo & Create Clone */}
         <div className="lg:col-span-6 space-y-5">
           <div className="rounded-xl border border-[#272C37] bg-[#161920] p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-white">
-                שלב 1: העלאת דגימת קול (עד 30 שניות)
+                שלב 1: העלאת דגימת קול (ללא הגבלת אורך)
               </h2>
-              <span className="font-mono text-xs text-amber-400 tabular-nums">
-                עד 30.0 שניות
+              <span className="font-mono text-xs text-emerald-400 tabular-nums font-semibold">
+                ללא הגבלה ∞
               </span>
             </div>
 
@@ -353,10 +416,10 @@ export default function VoiceCloneStudio({
             <label className="flex flex-col items-center justify-center rounded-lg border border-dashed border-[#363D4D] bg-[#0F1115] p-6 text-center hover:border-amber-500/70 transition-colors cursor-pointer">
               <Upload className="h-7 w-7 text-amber-400 mb-2" />
               <span className="text-sm font-semibold text-white">
-                לחץ להעלאת קובץ קול מהמחשב או מהטלפון
+                לחץ להעלאת קובץ קול בכל אורך מהמחשב או מהטלפון
               </span>
               <span className="text-xs text-slate-400 mt-1">
-                תומך ב-MP3, WAV, M4A, OGG · בקבצים ארוכים תוכל לבחור חלון של 30 שניות
+                תומך ב-MP3, WAV, M4A, OGG · כל האורך נתמך במלואו עם אפשרות חיתוך ידני
               </span>
               <input
                 type="file"
@@ -422,27 +485,54 @@ export default function VoiceCloneStudio({
                   })}
                 </div>
 
-                {sampleBuffer.duration > MAX_SAMPLE_SECONDS && (
-                  <div className="space-y-1.5">
+                {sampleBuffer.duration > 1 && (
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                      <span>הזז לבחירת מקטע של 30 שניות מתוך הקובץ:</span>
-                      <span>
-                        {formatTimecode(windowStartSec)} – {formatTimecode(windowEndSec)}
-                      </span>
+                      <span>בחירת טווח מתוך הקובץ (ברירת מחדל: כל הקובץ המלא):</span>
+                      <div className="flex items-center gap-2">
+                        <span>
+                          {formatTimecode(windowStartSec)} – {formatTimecode(windowEndSec)}
+                        </span>
+                        {(windowStartSec > 0.1 || windowEndSec < sampleBuffer.duration - 0.1) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWindowStartSec(0);
+                              setWindowEndSec(sampleBuffer.duration);
+                            }}
+                            className="text-sky-300 hover:underline cursor-pointer"
+                          >
+                            בחר את כולו
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={Math.max(0, sampleBuffer.duration - MAX_SAMPLE_SECONDS)}
-                      step={0.5}
-                      value={windowStartSec}
-                      onChange={(e) => {
-                        const start = Number(e.target.value);
-                        setWindowStartSec(start);
-                        setWindowEndSec(Math.min(sampleBuffer.duration, start + MAX_SAMPLE_SECONDS));
-                      }}
-                      className="studio-slider w-full"
-                    />
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-slate-400">התחלה</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.max(0, windowEndSec - 0.5)}
+                          step={0.5}
+                          value={windowStartSec}
+                          onChange={(e) => setWindowStartSec(Number(e.target.value))}
+                          className="studio-slider w-full"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-slate-400">סיום</span>
+                        <input
+                          type="range"
+                          min={Math.min(sampleBuffer.duration, windowStartSec + 0.5)}
+                          max={sampleBuffer.duration}
+                          step={0.5}
+                          value={windowEndSec}
+                          onChange={(e) => setWindowEndSec(Number(e.target.value))}
+                          className="studio-slider studio-slider-cyan w-full"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -493,8 +583,8 @@ export default function VoiceCloneStudio({
                 <Sparkles className="h-4 w-4" />
                 <span>
                   {isCloning
-                    ? "מנתח דגימת 30 שניות ומשבט קול..."
-                    : "שבט קול מדגימת 30 השניות"}
+                    ? "מנתח את הקובץ המלא ומשבט קול..."
+                    : "שבט קול מכל אורך הקובץ שנבחר"}
                 </span>
               </button>
             </div>

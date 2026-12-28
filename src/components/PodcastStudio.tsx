@@ -1,5 +1,6 @@
 import {
   Download,
+  HardDrive,
   Layers,
   Loader2,
   Mic2,
@@ -41,6 +42,10 @@ interface PodcastStudioProps {
   onAssetCreated: (asset: AudioAsset) => Promise<void>;
   onSendToEditor: (asset: AudioAsset, targetTrack: "voice" | "music" | "sfx") => void;
   onSendToYemot: (asset: AudioAsset) => void;
+  remainingQuota: number;
+  dailyLimit: number;
+  onConsumeQuota: () => boolean;
+  onOpenBackup: () => void;
 }
 
 interface PodcastSpeaker {
@@ -156,6 +161,10 @@ export default function PodcastStudio({
   onAssetCreated,
   onSendToEditor,
   onSendToYemot,
+  remainingQuota,
+  dailyLimit,
+  onConsumeQuota,
+  onOpenBackup,
 }: PodcastStudioProps) {
   const [speakerCount, setSpeakerCount] = useState<number>(2);
   const [genderMode, setGenderMode] = useState<PodcastGenderMode>("mixed");
@@ -429,6 +438,10 @@ export default function PodcastStudio({
   };
 
   const handleGeneratePodcast = async () => {
+    if (remainingQuota <= 0) {
+      setErrorMsg(`הגעת למכסה היומית של ${dailyLimit} פודקאסטים להיום. ניתן להגדיל את המכסה בהגדרות.`);
+      return;
+    }
     const cleanLines = lines.filter((l) => l.text.trim().length > 0);
     if (cleanLines.length === 0) {
       setErrorMsg("יש להזין לפחות שורה אחת בתסריט הפודקאסט.");
@@ -521,6 +534,7 @@ export default function PodcastStudio({
         subtitle: `${speakers.length} דוברים (${speakerNames}) · ${cleanLines.length} שורות`,
       };
 
+      onConsumeQuota();
       await onAssetCreated(asset);
       setLatestAsset(asset);
       playBase64(asset.id, asset.audioBase64, asset.mimeType);
@@ -1040,11 +1054,29 @@ export default function PodcastStudio({
               </div>
             )}
 
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span
+                className={`font-mono font-bold tabular-nums ${
+                  remainingQuota > 0 ? "text-emerald-400" : "text-rose-400"
+                }`}
+              >
+                מכסה יומית לפודקאסטים: נותרו {remainingQuota}/{dailyLimit}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenBackup}
+                className="inline-flex items-center gap-1 rounded-md border border-[#272C37] bg-[#0F1115] px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-amber-400/60 cursor-pointer"
+              >
+                <HardDrive className="h-3 w-3 studio-accent-text" />
+                <span>גיבוי לפני יצירה</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={handleGeneratePodcast}
-              disabled={isGenerating}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500 px-5 py-3 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-60 cursor-pointer"
+              disabled={isGenerating || remainingQuota <= 0}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg studio-accent-btn px-5 py-3 text-sm font-bold disabled:opacity-50 cursor-pointer"
             >
               {isGenerating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1054,7 +1086,9 @@ export default function PodcastStudio({
               <span>
                 {isGenerating
                   ? progressText || "מפיק פודקאסט..."
-                  : `הפק פודקאסט מלא (${speakers.length} קולות)`}
+                  : remainingQuota <= 0
+                    ? "המכסה היומית נוצלה"
+                    : `הפק פודקאסט מלא (${speakers.length} קולות)`}
               </span>
             </button>
 
