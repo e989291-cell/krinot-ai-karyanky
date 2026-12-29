@@ -170,6 +170,7 @@ export default function StoriesStudio({
   const [topic, setTopic] = useState(STORY_IDEAS[0]);
   const [genre, setGenre] = useState(STORY_GENRES[0].label);
   const [lengthId, setLengthId] = useState("min5");
+  const [customMinutes, setCustomMinutes] = useState<number>(12);
   const [customScript, setCustomScript] = useState("");
   const [storyTitle, setStoryTitle] = useState("");
   const [selectedMusicId, setSelectedMusicId] = useState<string>("");
@@ -213,14 +214,17 @@ export default function StoriesStudio({
     setErrorMsg(null);
     setIsWriting(true);
     try {
-      const lenObj = STORY_LENGTHS.find((l) => l.id === lengthId) || STORY_LENGTHS[0];
+      const targetWords =
+        lengthId === "custom"
+          ? Math.max(700, Math.min(4200, Math.round(customMinutes * 138)))
+          : (STORY_LENGTHS.find((l) => l.id === lengthId) || STORY_LENGTHS[0]).words;
       const res = await fetch("/api/story/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           topic: topic.trim(),
           genre,
-          targetWords: lenObj.words,
+          targetWords,
         }),
       });
       const data = await res.json();
@@ -251,15 +255,22 @@ export default function StoriesStudio({
         if (!topic.trim()) {
           throw new Error("יש להזין נושא או לכתוב את טקסט הסיפור תחילה.");
         }
-        setProgressLabel("כותב סיפור מלא (מינימום 5 דקות)...");
-        const lenObj = STORY_LENGTHS.find((l) => l.id === lengthId) || STORY_LENGTHS[0];
+        const targetWords =
+          lengthId === "custom"
+            ? Math.max(700, Math.min(4200, Math.round(customMinutes * 138)))
+            : Math.max(700, (STORY_LENGTHS.find((l) => l.id === lengthId) || STORY_LENGTHS[0]).words);
+        const storyMinutes =
+          lengthId === "custom"
+            ? Math.max(5, Math.min(30, customMinutes))
+            : (STORY_LENGTHS.find((l) => l.id === lengthId) || STORY_LENGTHS[0]).minutes;
+        setProgressLabel(`כותב סיפור מלא (כ-${storyMinutes} דקות)...`);
         const storyRes = await fetch("/api/story/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             topic: topic.trim(),
             genre,
-            targetWords: Math.max(700, lenObj.words),
+            targetWords,
           }),
         });
         const storyData = await storyRes.json();
@@ -482,6 +493,55 @@ export default function StoriesStudio({
                       {l.label}
                     </button>
                   ))}
+
+                  <div
+                    onClick={() => setLengthId("custom")}
+                    className={`w-full rounded-lg border px-3 py-2 transition-colors cursor-pointer space-y-2 ${
+                      lengthId === "custom"
+                        ? "border-sky-400 bg-sky-500/15"
+                        : "border-[#272C37] bg-[#0F1115] hover:border-slate-500"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={
+                          lengthId === "custom" ? "text-sky-200 font-bold" : "text-slate-300 font-medium"
+                        }
+                      >
+                        זמן אישי (מינימום 5 דקות)
+                      </span>
+                      <span className="font-mono text-[11px] text-sky-300 tabular-nums">
+                        {customMinutes} דק׳ · כ-{Math.round(customMinutes * 138)} מילים
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="range"
+                        min={5}
+                        max={30}
+                        step={1}
+                        value={customMinutes}
+                        onChange={(e) => {
+                          setLengthId("custom");
+                          setCustomMinutes(Math.max(5, Math.min(30, Number(e.target.value) || 5)));
+                        }}
+                        className="studio-slider studio-slider-cyan flex-1"
+                      />
+                      <input
+                        type="number"
+                        min={5}
+                        max={30}
+                        value={customMinutes}
+                        aria-label="דקות אישיות לסיפור"
+                        onChange={(e) => {
+                          setLengthId("custom");
+                          setCustomMinutes(Math.max(5, Math.min(30, Number(e.target.value) || 5)));
+                        }}
+                        className="w-14 rounded border border-[#272C37] bg-[#161920] px-1.5 py-1 text-center font-mono text-xs text-white focus:border-sky-400 focus:outline-none tabular-nums"
+                      />
+                      <span className="text-[11px] text-slate-400">דק׳</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

@@ -176,6 +176,8 @@ export default function PodcastStudio({
   const [topic, setTopic] = useState<string>(PODCAST_TOPIC_PRESETS[0]);
   const [tone, setTone] = useState<string>(PODCAST_TONES[0]);
   const [targetLineCount, setTargetLineCount] = useState<number>(8);
+  const [useCustomLength, setUseCustomLength] = useState<boolean>(false);
+  const [customMinutes, setCustomMinutes] = useState<number>(5);
 
   const [lines, setLines] = useState<PodcastLine[]>([
     {
@@ -410,7 +412,9 @@ export default function PodcastStudio({
         body: JSON.stringify({
           topic: topic.trim(),
           tone,
-          lineCount: targetLineCount,
+          lineCount: useCustomLength
+            ? Math.max(4, Math.min(45, Math.round(customMinutes * 3.5)))
+            : targetLineCount,
           speakers: speakers.map((s) => ({
             name: s.name || "דובר",
             gender: s.gender,
@@ -813,17 +817,44 @@ export default function PodcastStudio({
                 ))}
               </select>
 
-              <select
-                value={targetLineCount}
-                onChange={(e) => setTargetLineCount(Number(e.target.value))}
-                aria-label="אורך הפודקאסט"
-                className="rounded-lg border border-[#272C37] bg-[#0F1115] px-3 py-2 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
-              >
-                <option value={6}>קצר (6 שורות)</option>
-                <option value={8}>רגיל (8 שורות)</option>
-                <option value={12}>ארוך (12 שורות)</option>
-                <option value={16}>מלא (16 שורות)</option>
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={useCustomLength ? "custom" : String(targetLineCount)}
+                  onChange={(e) => {
+                    if (e.target.value === "custom") {
+                      setUseCustomLength(true);
+                    } else {
+                      setUseCustomLength(false);
+                      setTargetLineCount(Number(e.target.value));
+                    }
+                  }}
+                  aria-label="אורך הפודקאסט"
+                  className="rounded-lg border border-[#272C37] bg-[#0F1115] px-3 py-2 text-xs text-slate-200 focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="6">קצר (6 שורות)</option>
+                  <option value="8">רגיל (8 שורות)</option>
+                  <option value="12">ארוך (12 שורות)</option>
+                  <option value="16">מלא (16 שורות)</option>
+                  <option value="custom">זמן אישי (דקות)</option>
+                </select>
+
+                {useCustomLength && (
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/10 px-2.5 py-1.5 text-xs text-sky-200 whitespace-nowrap">
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={customMinutes}
+                      aria-label="דקות אישיות לפודקאסט"
+                      onChange={(e) =>
+                        setCustomMinutes(Math.max(1, Math.min(12, Number(e.target.value) || 1)))
+                      }
+                      className="w-12 rounded border border-[#272C37] bg-[#0F1115] px-1.5 py-0.5 text-center font-mono text-xs text-white focus:border-sky-400 focus:outline-none tabular-nums"
+                    />
+                    <span>דק׳ (~{Math.max(4, Math.min(45, Math.round(customMinutes * 3.5)))} שורות)</span>
+                  </label>
+                )}
+              </div>
 
               <button
                 type="button"

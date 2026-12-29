@@ -3,6 +3,7 @@ import {
   Download,
   HardDrive,
   Layers,
+  Mic2,
   Music,
   PhoneOutgoing,
   Play,
@@ -10,9 +11,10 @@ import {
   Square,
   Upload,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { MUSIC_EXAMPLES, MusicExamplePreset } from "../data/examples";
-import { AudioAsset, MusicScore } from "../types/studio";
+import { getFeaturedHebrewVoices, getVoiceTierBadgeClass } from "../data/voiceMatrix";
+import { AudioAsset, MusicScore, VoicePersona } from "../types/studio";
 import {
   decodeBlobToAudioBuffer,
   encodeAudioBufferToWav,
@@ -20,6 +22,8 @@ import {
   formatTimecode,
   renderMusicScoreToWav,
 } from "../utils/audioEngine";
+import OutputAcousticFxPanel from "./OutputAcousticFxPanel";
+import VoiceLibraryModal from "./VoiceLibraryModal";
 
 interface MusicStudioProps {
   assets: AudioAsset[];
@@ -30,6 +34,8 @@ interface MusicStudioProps {
   dailyLimit: number;
   onConsumeQuota: () => boolean;
   onOpenBackup: () => void;
+  favoriteVoiceIds: Set<string>;
+  onToggleFavoriteVoice: (voiceId: string) => void;
 }
 
 const GENRES = [
@@ -59,13 +65,20 @@ export default function MusicStudio({
   dailyLimit,
   onConsumeQuota,
   onOpenBackup,
+  favoriteVoiceIds,
+  onToggleFavoriteVoice,
 }: MusicStudioProps) {
+  const featuredVoices = useMemo(() => getFeaturedHebrewVoices(), []);
   const [prompt, setPrompt] = useState(MUSIC_EXAMPLES[0].prompt);
   const [genre, setGenre] = useState(MUSIC_EXAMPLES[0].genre);
   const [mood, setMood] = useState(MUSIC_EXAMPLES[0].mood);
   const [bpm, setBpm] = useState(MUSIC_EXAMPLES[0].bpm);
   const [durationSec, setDurationSec] = useState(MUSIC_EXAMPLES[0].durationSec);
   const [includeLyrics, setIncludeLyrics] = useState(MUSIC_EXAMPLES[0].includeLyrics);
+  const [selectedVocalVoice, setSelectedVocalVoice] = useState<VoicePersona>(
+    () => featuredVoices[0]
+  );
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -144,8 +157,8 @@ export default function MusicStudio({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             text: score.hebrewLyrics.trim(),
-            voiceName: "Puck",
-            stylePrompt: `Expressive rhythmic melodic male Hebrew vocal performance matching ${genre} at ${score.bpm} BPM, ${mood}`,
+            voiceName: selectedVocalVoice.baseVoice,
+            stylePrompt: `Expressive rhythmic melodic Hebrew vocal performance (${selectedVocalVoice.genderLabel}) matching ${genre} at ${score.bpm} BPM, ${mood}. ${selectedVocalVoice.stylePrompt}`,
             model: "gemini-3.8-flash-tts",
           }),
         });
@@ -321,26 +334,64 @@ export default function MusicStudio({
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-300">אורך הרצועה</span>
-                  <span className="font-mono text-sky-400 tabular-nums">{durationSec} שניות</span>
+                  <span className="font-mono text-sky-400 tabular-nums">
+                    {Math.floor(durationSec / 60)}:{String(durationSec % 60).padStart(2, "0")} ({durationSec} שניות)
+                  </span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  {[20, 30, 45, 60].map((sec) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[20, 30, 45, 60, 120].map((sec) => (
                     <button
                       key={sec}
                       type="button"
                       onClick={() => setDurationSec(sec)}
-                      className={`flex-1 rounded-md py-1.5 text-xs font-mono tabular-nums cursor-pointer ${
+                      className={`flex-1 min-w-[46px] rounded-md py-1.5 text-xs font-mono tabular-nums cursor-pointer ${
                         durationSec === sec
                           ? "bg-sky-400 text-slate-950 font-bold"
                           : "border border-[#272C37] bg-[#0F1115] text-slate-300 hover:text-white"
                       }`}
                     >
-                      {sec}s
+                      {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
                     </button>
                   ))}
+                </div>
+                <div className="flex items-center gap-2 rounded-lg border border-[#272C37] bg-[#0F1115] px-2.5 py-1.5">
+                  <span className="text-[11px] text-slate-400 whitespace-nowrap">זמן אישי:</span>
+                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-300">
+                    <input
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={Math.floor(durationSec / 60)}
+                      onChange={(e) => {
+                        const mins = Math.max(0, Math.min(5, Number(e.target.value) || 0));
+                        const secs = durationSec % 60;
+                        setDurationSec(Math.max(5, Math.min(300, mins * 60 + secs)));
+                      }}
+                      aria-label="דקות אישיות לאורך השיר"
+                      className="w-12 rounded border border-[#272C37] bg-[#161920] px-1.5 py-1 text-center font-mono text-xs text-white focus:border-sky-400 focus:outline-none tabular-nums"
+                    />
+                    <span>דק׳</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-300">
+                    <input
+                      type="number"
+                      min={0}
+                      max={59}
+                      value={durationSec % 60}
+                      onChange={(e) => {
+                        const mins = Math.floor(durationSec / 60);
+                        const secs = Math.max(0, Math.min(59, Number(e.target.value) || 0));
+                        setDurationSec(Math.max(5, Math.min(300, mins * 60 + secs)));
+                      }}
+                      aria-label="שניות אישיות לאורך השיר"
+                      className="w-12 rounded border border-[#272C37] bg-[#161920] px-1.5 py-1 text-center font-mono text-xs text-white focus:border-sky-400 focus:outline-none tabular-nums"
+                    />
+                    <span>שנ׳</span>
+                  </label>
+                  <span className="mr-auto text-[10px] text-slate-500 whitespace-nowrap">עד 5:00</span>
                 </div>
               </div>
             </div>
@@ -361,6 +412,59 @@ export default function MusicStudio({
                 </span>
               </div>
             </label>
+
+            {includeLyrics && (
+              <div className="rounded-lg border border-amber-500/30 bg-[#0F1115] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Mic2 className="h-4 w-4 text-amber-400 shrink-0" />
+                    <span className="text-xs font-bold text-white">בחירת קול הזמר / השירה</span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getVoiceTierBadgeClass(
+                        selectedVocalVoice.tierId
+                      )}`}
+                    >
+                      {selectedVocalVoice.tierLabel}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsVoiceModalOpen(true)}
+                    className="rounded-md studio-accent-btn px-3 py-1 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    החלף קול מהמאגר
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
+                  <span className="font-bold text-white">{selectedVocalVoice.displayName}</span>
+                  <span>·</span>
+                  <span>{selectedVocalVoice.genderLabel}</span>
+                  <span>·</span>
+                  <span className="text-slate-400">{selectedVocalVoice.useCaseLabel}</span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {featuredVoices.slice(0, 5).map((voice) => {
+                    const active = selectedVocalVoice.id === voice.id;
+                    return (
+                      <button
+                        key={voice.id}
+                        type="button"
+                        onClick={() => setSelectedVocalVoice(voice)}
+                        className={`rounded-md border px-2.5 py-1 text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                            : "border-[#272C37] bg-[#161920] text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {voice.displayName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
@@ -469,6 +573,14 @@ export default function MusicStudio({
                   <span>העלה לימות המשיח</span>
                 </button>
               </div>
+
+              <OutputAcousticFxPanel
+                sourceAsset={latestMusic}
+                targetKind="music"
+                onSaveProcessedAsset={async (fxAsset) => {
+                  await onAssetCreated(fxAsset);
+                }}
+              />
             </div>
           )}
         </div>
@@ -549,6 +661,15 @@ export default function MusicStudio({
           </div>
         </div>
       </div>
+
+      <VoiceLibraryModal
+        isOpen={isVoiceModalOpen}
+        onClose={() => setIsVoiceModalOpen(false)}
+        selectedVoiceId={selectedVocalVoice.id}
+        onSelectVoice={(voice) => setSelectedVocalVoice(voice)}
+        favoriteIds={favoriteVoiceIds}
+        onToggleFavorite={onToggleFavoriteVoice}
+      />
     </div>
   );
 }

@@ -141,6 +141,62 @@ export async function encodeBase64ToYemotWav(
   return encodeAudioBufferToWav(rendered);
 }
 
+export type MusicCurveMode = "steady" | "swell_end" | "swell_wave" | "up_down_up";
+
+function applyDynamicEnvelope(
+  gainParam: AudioParam,
+  totalDur: number,
+  introSec: number,
+  speechEnd: number,
+  baseVol: number,
+  duckedVol: number,
+  autoDuck: boolean,
+  fadeInSec: number,
+  fadeOutSec: number,
+  curveMode: MusicCurveMode
+) {
+  const safeFadeIn = Math.max(0.05, Math.min(fadeInSec, totalDur * 0.45));
+  const safeFadeOut = Math.max(0.08, Math.min(fadeOutSec, totalDur * 0.45));
+  const bodyLevel = autoDuck ? duckedVol : baseVol;
+  const stepSec = 0.25;
+  const steps = Math.max(4, Math.ceil(totalDur / stepSec));
+
+  gainParam.setValueAtTime(0.0001, 0);
+
+  for (let i = 1; i <= steps; i++) {
+    const t = Math.min(totalDur, i * stepSec);
+    const ratio = totalDur > 0 ? t / totalDur : 0;
+
+    // Fade in / out multipliers
+    const inMult = t < safeFadeIn ? t / safeFadeIn : 1;
+    const outMult = t > totalDur - safeFadeOut ? Math.max(0, (totalDur - t) / safeFadeOut) : 1;
+
+    // Speech ducking window
+    const inSpeech = t >= Math.max(0.05, introSec) && t <= speechEnd;
+    let level = inSpeech ? bodyLevel : baseVol;
+
+    if (curveMode === "swell_end") {
+      const swell = ratio < 0.55 ? 0.65 + (ratio / 0.55) * 0.3 : 0.95 + ((ratio - 0.55) / 0.45) * 0.7;
+      level = level * Math.min(1.6, swell);
+    } else if (curveMode === "swell_wave") {
+      const wave = 0.72 + 0.42 * (0.5 + 0.5 * Math.sin(ratio * Math.PI * 4 - Math.PI / 2));
+      level = level * wave;
+    } else if (curveMode === "up_down_up") {
+      if (ratio < 0.22) {
+        level = baseVol * 1.1;
+      } else if (ratio > 0.76) {
+        const up = (ratio - 0.76) / 0.24;
+        level = bodyLevel + (baseVol * 1.25 - bodyLevel) * up;
+      } else {
+        level = bodyLevel * 0.85;
+      }
+    }
+
+    const finalGain = Math.max(0.0001, Math.min(1.5, level * inMult * outMult));
+    gainParam.linearRampToValueAtTime(finalGain, t);
+  }
+}
+
 export async function mixVoiceAndMusicToWav(options: {
   voiceBase64: string;
   musicBase64: string;
@@ -150,15 +206,28 @@ export async function mixVoiceAndMusicToWav(options: {
   duckDepthDb?: number;
   introSec?: number;
   outroSec?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  curveMode?: MusicCurveMode;
+  secondMusicBase64?: string;
+  switchAtRatio?: number;
+  crossfadeSec?: number;
 }): Promise<{ wavBlob: Blob; wavBase64: string; durationSec: number; peaks: number[] }> {
-  const [voiceBuf, musicBuf] = await Promise.all([
+  const [voiceBuf, musicBuf, secondMusicBuf] = await Promise.all([
     decodeBase64ToAudioBuffer(options.voiceBase64),
     decodeBase64ToAudioBuffer(options.musicBase64),
+    options.secondMusicBase64
+      ? decodeBase64ToAudioBuffer(options.secondMusicBase64)
+      : Promise.resolve(null),
   ]);
 
-  const introSec = Math.max(0, options.introSec ?? 0.6);
-  const outroSec = Math.max(0.2, options.outroSec ?? 1.4);
-  const totalDur = Math.max(1, introSec + voiceBuf.duration + outroSec);
+  const introSec = Math.max(0, Math.min(4, options.introSec ?? 0.6));
+  const outroSec = Math.max(0.2, Math.min(6, options.outroSec ?? 1.4));
+  const fadeInSec = Math.max(0.05, Math.min(4, options.fadeInSec ?? 0.45));
+  const fadeOutSec = Math.max(0.1, Math.min(5, options.fadeOutSec ?? 1.2));
+  const curveMode: MusicCurveMode = options.curveMode ?? "steady";
+  const speechEnd = introSec + voiceBuf.duration;
+  const totalDur = Math.max(1, speechEnd + outroSec);
   const sampleRate = 44100;
 
   const offline = new OfflineAudioContext(2, Math.ceil(totalDur * sampleRate), sampleRate);
@@ -180,40 +249,65 @@ export async function mixVoiceAndMusicToWav(options: {
   voiceGain.connect(master);
   voiceSrc.start(introSec);
 
-  // Looping music source covering full mix duration
-  const musicSrc = offline.createBufferSource();
-  musicSrc.buffer = musicBuf;
-  musicSrc.loop = true;
-
-  const musicGain = offline.createGain();
   const baseMusicVol = Math.max(0.001, options.musicVolume);
   const duckedVol = options.autoDuck
     ? baseMusicVol * dbToGain(options.duckDepthDb ?? -11)
     : baseMusicVol;
 
-  musicGain.gain.setValueAtTime(0.001, 0);
-  musicGain.gain.linearRampToValueAtTime(baseMusicVol, Math.min(0.45, introSec + 0.15));
-
-  if (options.autoDuck) {
-    const duckStart = Math.max(0.05, introSec - 0.15);
-    const duckEnd = introSec + voiceBuf.duration;
-    musicGain.gain.setValueAtTime(baseMusicVol, duckStart);
-    musicGain.gain.linearRampToValueAtTime(duckedVol, introSec + 0.08);
-    musicGain.gain.setValueAtTime(duckedVol, duckEnd);
-    musicGain.gain.linearRampToValueAtTime(baseMusicVol, Math.min(totalDur - 0.3, duckEnd + 0.45));
-  }
-
-  const fadeOutStart = Math.max(introSec + voiceBuf.duration, totalDur - Math.min(1.2, outroSec));
-  musicGain.gain.setValueAtTime(
-    options.autoDuck ? baseMusicVol : baseMusicVol,
-    Math.min(fadeOutStart, totalDur - 0.15)
+  // Dynamic music bus holding either 1 looping track or 2 crossfaded tracks
+  const musicBus = offline.createGain();
+  applyDynamicEnvelope(
+    musicBus.gain,
+    totalDur,
+    introSec,
+    speechEnd,
+    baseMusicVol,
+    duckedVol,
+    options.autoDuck,
+    fadeInSec,
+    fadeOutSec,
+    curveMode
   );
-  musicGain.gain.linearRampToValueAtTime(0.0001, totalDur);
+  musicBus.connect(master);
 
-  musicSrc.connect(musicGain);
-  musicGain.connect(master);
-  musicSrc.start(0);
-  musicSrc.stop(totalDur);
+  // Track 1
+  const musicSrc1 = offline.createBufferSource();
+  musicSrc1.buffer = musicBuf;
+  musicSrc1.loop = true;
+
+  if (secondMusicBuf) {
+    const switchRatio = Math.max(0.2, Math.min(0.8, options.switchAtRatio ?? 0.5));
+    const crossfadeSec = Math.max(0.4, Math.min(4.0, options.crossfadeSec ?? 1.8));
+    const switchCenter = totalDur * switchRatio;
+    const xStart = Math.max(0.1, switchCenter - crossfadeSec / 2);
+    const xEnd = Math.min(totalDur - 0.1, switchCenter + crossfadeSec / 2);
+
+    const g1 = offline.createGain();
+    g1.gain.setValueAtTime(1, 0);
+    g1.gain.setValueAtTime(1, xStart);
+    g1.gain.linearRampToValueAtTime(0.0001, xEnd);
+    musicSrc1.connect(g1);
+    g1.connect(musicBus);
+    musicSrc1.start(0);
+    musicSrc1.stop(Math.min(totalDur, xEnd + 0.05));
+
+    const musicSrc2 = offline.createBufferSource();
+    musicSrc2.buffer = secondMusicBuf;
+    musicSrc2.loop = true;
+    const g2 = offline.createGain();
+    g2.gain.setValueAtTime(0.0001, 0);
+    g2.gain.setValueAtTime(0.0001, xStart);
+    g2.gain.linearRampToValueAtTime(1, xEnd);
+    g2.gain.setValueAtTime(1, totalDur);
+    musicSrc2.connect(g2);
+    g2.connect(musicBus);
+    musicSrc2.start(xStart);
+    musicSrc2.stop(totalDur);
+  } else {
+    musicSrc1.connect(musicBus);
+    musicSrc1.start(0);
+    musicSrc1.stop(totalDur);
+  }
 
   const rendered = await offline.startRendering();
   const peaks = extractWaveformPeaks(rendered, 120);
@@ -493,21 +587,53 @@ export function buildTrackFXChain(
   const trackGain = ctx.createGain();
   trackGain.gain.value = fx.muted ? 0 : fx.volume;
 
-  // Dry path
-  chainTail.connect(trackGain);
+  // Compute effective Wet/Dry balance for Reverb
+  const hasWetDryOverride = typeof fx.reverbWetDry === "number";
+  const effectiveWet = hasWetDryOverride
+    ? Math.max(0, Math.min(1, fx.reverbWetDry ?? 0))
+    : Math.max(0, Math.min(1, fx.reverbMix ?? 0));
 
-  // Reverb wet path (supports custom room size / decay duration)
-  if (fx.reverbMix > 0.01) {
+  // Dry path (scaled down smoothly when Wet/Dry shifts heavily toward Wet)
+  const dryGain = ctx.createGain();
+  dryGain.gain.value = hasWetDryOverride ? Math.max(0.12, 1 - effectiveWet * 0.88) : 1.0;
+  chainTail.connect(dryGain);
+  dryGain.connect(trackGain);
+
+  // Reverb wet path (supports Room Size, Wet/Dry Mix, Pre-Delay, and Damping)
+  if (effectiveWet > 0.01) {
+    const roomSize = Math.max(0.1, Math.min(1.0, fx.reverbRoomSize ?? (fx.reverbDecaySec ? fx.reverbDecaySec / 4 : 0.45)));
+    const decaySec = fx.reverbDecaySec ?? 0.4 + roomSize * 3.6;
+    const impulseDur = Math.max(0.35, Math.min(4.6, 0.35 + roomSize * 3.9));
+    const decayExp = Math.max(1.3, 3.6 - roomSize * 1.9);
+
     const convolver = ctx.createConvolver();
-    const decaySec = fx.reverbDecaySec;
     convolver.buffer =
-      decaySec && Math.abs(decaySec - 1.5) > 0.15
-        ? createImpulseResponse(ctx, Math.max(0.35, Math.min(4.5, decaySec)), 2.4)
+      fx.reverbRoomSize !== undefined || (decaySec && Math.abs(decaySec - 1.5) > 0.15)
+        ? createImpulseResponse(ctx, impulseDur, decayExp)
         : impulseBuffer;
+
+    let reverbInput: AudioNode = chainTail;
+    if ((fx.reverbPreDelayMs ?? 0) > 1) {
+      const preDelay = ctx.createDelay(0.25);
+      preDelay.delayTime.value = Math.max(0, Math.min(0.15, (fx.reverbPreDelayMs ?? 0) / 1000));
+      chainTail.connect(preDelay);
+      reverbInput = preDelay;
+    }
+
+    reverbInput.connect(convolver);
+
+    let reverbOut: AudioNode = convolver;
+    if (fx.reverbDampingHz && fx.reverbDampingHz < 11500) {
+      const dampFilter = ctx.createBiquadFilter();
+      dampFilter.type = "lowpass";
+      dampFilter.frequency.value = Math.max(900, Math.min(12000, fx.reverbDampingHz));
+      convolver.connect(dampFilter);
+      reverbOut = dampFilter;
+    }
+
     const wetGain = ctx.createGain();
-    wetGain.gain.value = fx.reverbMix;
-    chainTail.connect(convolver);
-    convolver.connect(wetGain);
+    wetGain.gain.value = effectiveWet;
+    reverbOut.connect(wetGain);
     wetGain.connect(trackGain);
   }
 
@@ -587,6 +713,10 @@ export async function processVoiceoverWithFxAndMusic(options: {
       eqHighDb: effects.eqHighDb,
       reverbMix: effects.reverbMix,
       reverbDecaySec: effects.reverbDecaySec,
+      reverbRoomSize: effects.reverbRoomSize,
+      reverbWetDry: effects.reverbWetDry,
+      reverbPreDelayMs: effects.reverbPreDelayMs,
+      reverbDampingHz: effects.reverbDampingHz,
       delayMix: effects.delayMix,
       delayTimeSec: effects.delayTimeSec,
       delayFeedback: effects.delayFeedback,

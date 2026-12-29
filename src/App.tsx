@@ -636,6 +636,8 @@ export default function App() {
                 dailyLimit={getEffectiveLimit("music", effectiveQuotaMultiplier)}
                 onConsumeQuota={() => handleConsumeQuota("music")}
                 onOpenBackup={() => setIsBackupModalOpen(true)}
+                favoriteVoiceIds={favoriteVoiceIds}
+                onToggleFavoriteVoice={handleToggleFavoriteVoice}
               />
             )}
 

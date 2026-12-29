@@ -207,6 +207,10 @@ export interface TrackFX {
   eq10?: number[]; // 10-band graphic EQ gains (-12 to +12 dB)
   reverbMix: number; // 0 to 0.85
   reverbDecaySec?: number; // 0.4 to 4.0
+  reverbRoomSize?: number; // 0.1 to 1.0
+  reverbWetDry?: number; // 0 to 1.0
+  reverbPreDelayMs?: number; // 0 to 120
+  reverbDampingHz?: number; // 1200 to 12000
   delayMix: number; // 0 to 0.7
   delayTimeSec?: number; // 0.08 to 0.75
   delayFeedback?: number; // 0.05 to 0.7
@@ -218,6 +222,10 @@ export interface VoiceEffectsConfig {
   pitchSemitones: number; // -12 to +12
   reverbMix: number; // 0 to 0.85
   reverbDecaySec: number; // 0.4 to 4.0
+  reverbRoomSize?: number; // 0.1 to 1.0
+  reverbWetDry?: number; // 0 to 1.0
+  reverbPreDelayMs?: number; // 0 to 120
+  reverbDampingHz?: number; // 1200 to 12000
   delayMix: number; // 0 to 0.7
   delayTimeSec: number; // 0.08 to 0.75
   delayFeedback: number; // 0.05 to 0.7

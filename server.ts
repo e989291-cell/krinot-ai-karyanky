@@ -527,7 +527,7 @@ app.post("/api/podcast/script", async (req, res) => {
             { name: "מאיה", gender: "female" as const, roleLabel: "מגישת משנה" },
           ];
 
-    const targetLines = Math.max(4, Math.min(20, Number(lineCount) || 10));
+    const targetLines = Math.max(4, Math.min(45, Number(lineCount) || 10));
     const speakersDescription = cleanSpeakers
       .map(
         (s, idx) =>
@@ -968,7 +968,7 @@ app.post("/api/story/create", async (req, res) => {
       return;
     }
 
-    const wordsCount = Math.max(680, Math.min(1600, Number(targetWords) || 720));
+    const wordsCount = Math.max(680, Math.min(4200, Number(targetWords) || 720));
     const approxMinutes = Math.max(5, Math.round(wordsCount / 135));
 
     const interaction = await withRetry(() =>

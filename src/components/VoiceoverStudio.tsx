@@ -35,10 +35,12 @@ import {
   formatTimecode,
   getAudioContext,
   mixVoiceAndMusicToWav,
+  MusicCurveMode,
   renderMusicScoreToWav,
   stitchWordSegmentsToWav,
 } from "../utils/audioEngine";
 import MusicLoopLibraryPanel from "./MusicLoopLibraryPanel";
+import OutputAcousticFxPanel from "./OutputAcousticFxPanel";
 import VoiceLibraryModal from "./VoiceLibraryModal";
 
 interface VoiceoverStudioProps {
@@ -262,7 +264,17 @@ export default function VoiceoverStudio({
   const [bgVoiceVol, setBgVoiceVol] = useState<number>(1.05);
   const [bgMusicVol, setBgMusicVol] = useState<number>(0.34);
   const [bgAutoDuck, setBgAutoDuck] = useState<boolean>(true);
+  const [bgCurveMode, setBgCurveMode] = useState<MusicCurveMode>("steady");
+  const [bgIntroSec, setBgIntroSec] = useState<number>(0.6);
+  const [bgOutroSec, setBgOutroSec] = useState<number>(1.4);
+  const [bgFadeInSec, setBgFadeInSec] = useState<number>(0.6);
+  const [bgFadeOutSec, setBgFadeOutSec] = useState<number>(1.4);
+  const [bgEnableSwitch, setBgEnableSwitch] = useState<boolean>(false);
+  const [bgSecondMusicId, setBgSecondMusicId] = useState<string>("");
+  const [bgSwitchAtPct, setBgSwitchAtPct] = useState<number>(50);
+  const [bgCrossfadeSec, setBgCrossfadeSec] = useState<number>(1.8);
   const [quickMusicPrompt, setQuickMusicPrompt] = useState<string>("");
+  const [quickMusicDurationSec, setQuickMusicDurationSec] = useState<number>(26);
   const [isComposingQuickMusic, setIsComposingQuickMusic] = useState<boolean>(false);
 
   const musicTracks = useMemo(
@@ -326,7 +338,10 @@ export default function VoiceoverStudio({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "שגיאה ביצירת מוזיקת רקע");
 
-      const rendered = await renderMusicScoreToWav(data.score, 26);
+      const rendered = await renderMusicScoreToWav(
+        data.score,
+        Math.max(5, Math.min(180, quickMusicDurationSec || 26))
+      );
       const songAsset: AudioAsset = {
         id: `song-quick-${Date.now()}`,
         title: data.score?.title || "מוזיקת רקע מיוצר השירים",
@@ -649,7 +664,15 @@ export default function VoiceoverStudio({
           let titleSuffix = "";
 
           if (enableBgMusic && selectedMusicTrack) {
-            setGenerationProgress("משלב מוזיקת רקע עם הנמכה אוטומטית בדיבור...");
+            const secondTrack =
+              bgEnableSwitch && bgSecondMusicId
+                ? musicTracks.find((m) => m.id === bgSecondMusicId)
+                : undefined;
+            setGenerationProgress(
+              secondTrack
+                ? "משלב שתי מנגינות רקע עם החלפה חלקה ודינמיקה..."
+                : "משלב מוזיקת רקע עם עלייה, ירידה והנמכה בדיבור..."
+            );
             const mixed = await mixVoiceAndMusicToWav({
               voiceBase64: stitched.wavBase64,
               musicBase64: selectedMusicTrack.audioBase64,
@@ -657,13 +680,21 @@ export default function VoiceoverStudio({
               musicVolume: bgMusicVol,
               autoDuck: bgAutoDuck,
               duckDepthDb: -11,
-              introSec: 0.6,
-              outroSec: 1.4,
+              introSec: bgIntroSec,
+              outroSec: bgOutroSec,
+              fadeInSec: bgFadeInSec,
+              fadeOutSec: bgFadeOutSec,
+              curveMode: bgCurveMode,
+              secondMusicBase64: secondTrack?.audioBase64,
+              switchAtRatio: bgSwitchAtPct / 100,
+              crossfadeSec: bgCrossfadeSec,
             });
             finalBase64 = mixed.wavBase64;
             finalDuration = mixed.durationSec;
             finalPeaks = mixed.peaks;
-            titleSuffix = ` + ${selectedMusicTrack.title}`;
+            titleSuffix = secondTrack
+              ? ` + ${selectedMusicTrack.title} ⇄ ${secondTrack.title}`
+              : ` + ${selectedMusicTrack.title}`;
           }
 
           const asset: AudioAsset = {
@@ -713,7 +744,15 @@ export default function VoiceoverStudio({
           let musicTag = "";
 
           if (enableBgMusic && selectedMusicTrack) {
-            setGenerationProgress("משלב מוזיקת רקע עם הנמכה אוטומטית בדיבור...");
+            const secondTrack =
+              bgEnableSwitch && bgSecondMusicId
+                ? musicTracks.find((m) => m.id === bgSecondMusicId)
+                : undefined;
+            setGenerationProgress(
+              secondTrack
+                ? "משלב שתי מנגינות רקע עם החלפה חלקה ודינמיקה..."
+                : "משלב מוזיקת רקע עם עלייה, ירידה והנמכה בדיבור..."
+            );
             const mixed = await mixVoiceAndMusicToWav({
               voiceBase64: data.audioBase64,
               musicBase64: selectedMusicTrack.audioBase64,
@@ -721,14 +760,22 @@ export default function VoiceoverStudio({
               musicVolume: bgMusicVol,
               autoDuck: bgAutoDuck,
               duckDepthDb: -11,
-              introSec: 0.6,
-              outroSec: 1.4,
+              introSec: bgIntroSec,
+              outroSec: bgOutroSec,
+              fadeInSec: bgFadeInSec,
+              fadeOutSec: bgFadeOutSec,
+              curveMode: bgCurveMode,
+              secondMusicBase64: secondTrack?.audioBase64,
+              switchAtRatio: bgSwitchAtPct / 100,
+              crossfadeSec: bgCrossfadeSec,
             });
             finalBase64 = mixed.wavBase64;
             finalMime = "audio/wav";
             finalDuration = mixed.durationSec;
             finalPeaks = mixed.peaks;
-            musicTag = ` + ${selectedMusicTrack.title}`;
+            musicTag = secondTrack
+              ? ` + ${selectedMusicTrack.title} ⇄ ${secondTrack.title}`
+              : ` + ${selectedMusicTrack.title}`;
           }
 
           const asset: AudioAsset = {
@@ -1257,6 +1304,23 @@ export default function VoiceoverStudio({
                         placeholder="או תאר סגנון ליצירת מנגינת רקע חדשה מיוצר השירים (לדוגמה: פסנתר מרגש / ביט אנרגטי לפרסומת)..."
                         className="flex-1 rounded-lg border border-[#272C37] bg-[#161920] px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                       />
+                      <label className="inline-flex items-center gap-1 rounded-lg border border-[#272C37] bg-[#161920] px-2.5 py-1.5 text-[11px] text-slate-300 whitespace-nowrap">
+                        <span>אורך:</span>
+                        <input
+                          type="number"
+                          min={5}
+                          max={180}
+                          value={quickMusicDurationSec}
+                          aria-label="אורך מוזיקת רקע בשניות"
+                          onChange={(e) =>
+                            setQuickMusicDurationSec(
+                              Math.max(5, Math.min(180, Number(e.target.value) || 5))
+                            )
+                          }
+                          className="w-12 rounded border border-[#272C37] bg-[#0F1115] px-1 py-0.5 text-center font-mono text-xs text-white focus:border-emerald-400 focus:outline-none tabular-nums"
+                        />
+                        <span>שנ׳</span>
+                      </label>
                       <button
                         type="button"
                         disabled={isComposingQuickMusic}
@@ -1322,6 +1386,173 @@ export default function VoiceoverStudio({
                       />
                       <span>הנמכה אוטומטית של המוזיקה בזמן הדיבור (Auto-Ducking)</span>
                     </label>
+
+                    {/* Dynamic Music Transitions: Rise, Fall, Fade In/Out & Mid-Voiceover Track Switch */}
+                    <div className="rounded-lg border border-sky-400/25 bg-[#161920] p-3 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white">
+                          דינמיקה, עלייה/ירידה והחלפת מנגינת רקע
+                        </span>
+                        <span className="text-[10.5px] text-sky-300">
+                          פתיח {bgIntroSec.toFixed(1)}ש׳ · סיום {bgOutroSec.toFixed(1)}ש׳
+                        </span>
+                      </div>
+
+                      {/* Volume Curve Modes */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {(
+                          [
+                            { id: "steady", label: "עוצמה קבועה" },
+                            { id: "swell_end", label: "עולה בסיום" },
+                            { id: "swell_wave", label: "גלים (עולה ויורד)" },
+                            { id: "up_down_up", label: "גבוה ← נמוך ← גבוה" },
+                          ] as Array<{ id: MusicCurveMode; label: string }>
+                        ).map((modeBtn) => (
+                          <button
+                            key={modeBtn.id}
+                            type="button"
+                            onClick={() => setBgCurveMode(modeBtn.id)}
+                            className={`rounded-md border px-2 py-1.5 text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                              bgCurveMode === modeBtn.id
+                                ? "border-sky-400 bg-sky-500/20 text-sky-200 font-bold"
+                                : "border-[#272C37] bg-[#0F1115] text-slate-300 hover:text-white"
+                            }`}
+                          >
+                            {modeBtn.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Fade In / Fade Out / Intro / Outro */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10.5px]">
+                            <span className="text-slate-300">עלייה (Fade In)</span>
+                            <span className="font-mono text-emerald-300 tabular-nums">{bgFadeInSec.toFixed(1)}s</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={4}
+                            step={0.1}
+                            value={bgFadeInSec}
+                            onChange={(e) => setBgFadeInSec(Number(e.target.value))}
+                            className="studio-slider studio-slider-cyan w-full"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10.5px]">
+                            <span className="text-slate-300">ירידה (Fade Out)</span>
+                            <span className="font-mono text-emerald-300 tabular-nums">{bgFadeOutSec.toFixed(1)}s</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={5}
+                            step={0.1}
+                            value={bgFadeOutSec}
+                            onChange={(e) => setBgFadeOutSec(Number(e.target.value))}
+                            className="studio-slider studio-slider-cyan w-full"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10.5px]">
+                            <span className="text-slate-300">פתיח מוזיקה</span>
+                            <span className="font-mono text-amber-300 tabular-nums">{bgIntroSec.toFixed(1)}s</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={3.5}
+                            step={0.1}
+                            value={bgIntroSec}
+                            onChange={(e) => setBgIntroSec(Number(e.target.value))}
+                            className="studio-slider w-full"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10.5px]">
+                            <span className="text-slate-300">סיומת מוזיקה</span>
+                            <span className="font-mono text-amber-300 tabular-nums">{bgOutroSec.toFixed(1)}s</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.4}
+                            max={5}
+                            step={0.1}
+                            value={bgOutroSec}
+                            onChange={(e) => setBgOutroSec(Number(e.target.value))}
+                            className="studio-slider w-full"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Switch Track Mid-Voiceover */}
+                      <div className="border-t border-[#272C37] pt-2.5 space-y-2">
+                        <label className="inline-flex items-center gap-2 text-xs text-white font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={bgEnableSwitch}
+                            onChange={(e) => setBgEnableSwitch(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-sky-400"
+                          />
+                          <span>החלף למנגינת רקע שנייה באמצע הקריינות (Crossfade חלק)</span>
+                        </label>
+
+                        {bgEnableSwitch && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                            <select
+                              value={bgSecondMusicId}
+                              onChange={(e) => setBgSecondMusicId(e.target.value)}
+                              aria-label="בחר מנגינת רקע שנייה להחלפה"
+                              className="rounded-lg border border-[#272C37] bg-[#0F1115] px-2.5 py-1.5 text-xs text-white focus:border-sky-400 focus:outline-none"
+                            >
+                              <option value="">בחר מנגינה שנייה מהספרייה...</option>
+                              {musicTracks.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.title} ({formatTimecode(t.durationSec)})
+                                </option>
+                              ))}
+                            </select>
+
+                            <div className="space-y-1">
+                              <div className="flex justify-between text-[10.5px]">
+                                <span className="text-slate-300">נקודת החלפה</span>
+                                <span className="font-mono text-sky-300 tabular-nums">{bgSwitchAtPct}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={20}
+                                max={80}
+                                step={5}
+                                value={bgSwitchAtPct}
+                                onChange={(e) => setBgSwitchAtPct(Number(e.target.value))}
+                                className="studio-slider studio-slider-cyan w-full"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex justify-between text-[10.5px]">
+                                <span className="text-slate-300">משך מעבר (Crossfade)</span>
+                                <span className="font-mono text-sky-300 tabular-nums">{bgCrossfadeSec.toFixed(1)}s</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.5}
+                                max={4.0}
+                                step={0.1}
+                                value={bgCrossfadeSec}
+                                onChange={(e) => setBgCrossfadeSec(Number(e.target.value))}
+                                className="studio-slider studio-slider-cyan w-full"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1541,6 +1772,16 @@ export default function VoiceoverStudio({
               </div>
             )}
           </div>
+
+          {latestAsset && (
+            <OutputAcousticFxPanel
+              sourceAsset={latestAsset}
+              targetKind="voiceover"
+              onSaveProcessedAsset={async (fxAsset) => {
+                await onAssetCreated(fxAsset);
+              }}
+            />
+          )}
         </div>
 
         {/* Left Column (5 cols): Voice Selector + Cloned Voices + History */}
